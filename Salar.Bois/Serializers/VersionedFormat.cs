@@ -94,7 +94,7 @@ internal static class VersionedWriter
 #if NET9_0_OR_GREATER
         else if (typeof(TWriter) != typeof(BinarySpanBufferWriter))
 #else
-		else
+        else
 #endif
         {
             throw NotSupported(typeof(TWriter));
@@ -212,7 +212,7 @@ internal static class VersionedWriter
 #if NET9_0_OR_GREATER
         return Unsafe.As<TWriter, object>(ref writer);
 #else
-		return writer;
+        return writer;
 #endif
     }
 
@@ -313,6 +313,59 @@ internal static class VersionedReader
     }
 
     /// <summary>
+    /// Skips a nullable length then that many bytes: string, byte[], Uri, Version. Never creates the value.
+    /// </summary>
+    internal static void SkipBytes<TReader>(ref TReader reader)
+        where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+            , allows ref struct
+#endif
+    {
+        var length = NumericSerializers.ReadVarUInt32Nullable(ref reader);
+        if (length == null || length.Value == 0)
+            return;
+
+        Skip(ref reader, PrimitiveReader.CheckedByteLength(ref reader, length.Value));
+    }
+
+    /// <summary>
+    /// Skips a versioned object, or null, by jumping over its size. Returns -1 when it is done. When the object was
+    /// written in today's format there is no size to jump over: nothing more is read, and the member count is
+    /// returned so the caller can skip that many slots by their types.
+    /// </summary>
+    internal static int SkipVersioned<TReader>(ref TReader reader, int slotCount, bool allowNull, string typeName)
+        where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+            , allows ref struct
+#endif
+    {
+        var format = ReadPrefix(ref reader, slotCount, allowNull, typeName, out var value);
+        if (format == PrefixMemberCount)
+            return value;
+
+        if (format == PrefixSize)
+            Skip(ref reader, value);
+        return -1;
+    }
+
+    /// <summary>
+    /// Skips the value of a removed versioned class, <c>[BoisReserved(slot, typeof(BoisSkip.Contract))]</c>. Its
+    /// slots are unknown, so only versioned data can be skipped.
+    /// </summary>
+    internal static void SkipContract<TReader>(ref TReader reader)
+        where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+            , allows ref struct
+#endif
+    {
+        const string typeName = "BoisSkip.Contract";
+        if (SkipVersioned(ref reader, int.MaxValue, true, typeName) >= 0)
+            throw new InvalidDataException(
+                $"Invalid data for '{typeName}': BoisSkip.Contract can only skip versioned objects, " +
+                "but this one was written in the non-versioned format. Reserve the slot with the removed class's type instead.");
+    }
+
+    /// <summary>
     /// Moves to the end of a versioned object, skipping slots from a newer version. Throws when the members
     /// read went past the end, which means the data doesn't match the type.
     /// </summary>
@@ -360,7 +413,7 @@ internal static class VersionedReader
 #if NET9_0_OR_GREATER
         return Unsafe.As<TReader, object>(ref reader);
 #else
-		return reader;
+        return reader;
 #endif
     }
 }

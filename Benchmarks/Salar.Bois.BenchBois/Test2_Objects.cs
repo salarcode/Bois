@@ -96,4 +96,10 @@ public static partial class CodeGenBois_Objects
 
 	[CodeGen.BoisWriter]
 	public static partial void Write(Test2_Objects? model, Stream output);
+
+	[CodeGen.BoisReader]
+	public static partial Test2_Objects? Read(byte[] buffer);
+
+	[CodeGen.BoisWriter]
+	public static partial void Write(Test2_Objects? model, byte[] output, int position, int length);
 }

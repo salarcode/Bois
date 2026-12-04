@@ -150,13 +150,8 @@ namespace Salar.Bois.Serializers
 					return;
 
 				case SkipKind.Bytes:
-				{
-					var length = NumericSerializers.ReadVarUInt32Nullable(ref reader);
-					if (length == null || length.Value == 0)
-						return;
-					VersionedReader.Skip(ref reader, PrimitiveReader.CheckedByteLength(ref reader, length.Value));
+					VersionedReader.SkipBytes(ref reader);
 					return;
-				}
 
 				case SkipKind.VarBinary:
 				{
@@ -262,24 +257,16 @@ namespace Salar.Bois.Serializers
 #endif
 		{
 			var slots = node.Members;
-			var format = VersionedReader.ReadPrefix(ref reader, slots?.Length ?? int.MaxValue, node.IsClass, node.TypeName, out var value);
-			switch (format)
+			if (slots == null)
 			{
-				case VersionedReader.PrefixNull:
-					return;
-
-				case VersionedReader.PrefixSize:
-					VersionedReader.Skip(ref reader, value);
-					return;
-
-				default:
-					if (slots == null)
-						throw new InvalidDataException(
-							$"Invalid data for '{node.TypeName}': BoisSkip.Contract can only skip versioned objects, but this one was written in the non-versioned format. Reserve the slot with the removed class's type instead.");
-					for (var i = 0; i < value; i++)
-						SkipValue(ref reader, slots[i], encoding);
-					return;
+				VersionedReader.SkipContract(ref reader);
+				return;
 			}
+
+			// versioned data is jumped over. Data in today's format gives the member count: skip that many slots one by one
+			var count = VersionedReader.SkipVersioned(ref reader, slots.Length, node.IsClass, node.TypeName);
+			for (var i = 0; i < count; i++)
+				SkipValue(ref reader, slots[i], encoding);
 		}
 
 		private static void SkipBasic<TReader>(ref TReader reader, SkipNode node)

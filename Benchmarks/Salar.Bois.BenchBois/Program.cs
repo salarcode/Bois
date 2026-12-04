@@ -47,6 +47,9 @@ internal static class Program
 				typeof(BoisCodeGenBenchmark_Small),
 				typeof(BoisCodeGenBenchmark_Big),
 				typeof(BoisCodeGenBenchmark_Objects),
+				typeof(BoisCodeGenBenchmark_ObjectsVersioned),
+				typeof(BoisCodeGenArrayBenchmark_Objects),
+				typeof(BoisCodeGenArrayBenchmark_ObjectsVersioned),
 			])
 			.Run(args, config);
 	}

@@ -88,8 +88,8 @@ public sealed class BoisBufferWriter : BufferWriterBase
 	}
 
 	/// <summary>
-	/// This thread's reused writer, or a new one. Give it back with <see cref="Return"/>. If the call throws it is
-	/// not given back, and the next call creates a new one.
+	/// This thread's reused writer, or a new one. Give it back with <see cref="Return"/>, or with
+	/// <see cref="Discard"/> when the write failed.
 	/// </summary>
 	internal static BoisBufferWriter Rent(byte[] buffer, int position, int length)
 	{
@@ -118,12 +118,20 @@ public sealed class BoisBufferWriter : BufferWriterBase
 	internal void Return()
 	{
 		FlushCore();
+		Discard();
+	}
+
+	/// <summary>
+	/// Gives the writer back without writing the rest to the stream, for when the write failed.
+	/// </summary>
+	internal void Discard()
+	{
 		if (_cache != null && _cache.Length > MaxKeptCacheSize)
 			_cache = null;
 
 		_buffer = null;
 		_stream = null;
-		_offset = _length = _position = _cachePosition = _cacheStartPosition = _writtenLength = 0;
+		_offset = _length = _position = _cachePosition = _cacheStartPosition = _writtenLength = _openVersioned = 0;
 		_useStream = _canSeek = false;
 		_free = this;
 	}

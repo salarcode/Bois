@@ -537,11 +537,16 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         {
             private readonly ContainingTypeEmitter _owner;
             private readonly GenerationMethod _method;
-            private readonly Dictionary<string, LocalFunctionModel> _readFunctions = new(StringComparer.Ordinal);
-            private readonly Dictionary<string, LocalFunctionModel> _writeFunctions = new(StringComparer.Ordinal);
+            private readonly Dictionary<(FunctionKind Kind, string Key), LocalFunctionModel> _functions = new();
             private readonly Dictionary<string, int> _nestedFunctionUseCounts = new(StringComparer.Ordinal);
             private readonly Queue<LocalFunctionModel> _pending = new();
             private int _id;
+
+            /// <summary>The types whose code is being emitted now, whether inline or as a function.</summary>
+            private readonly HashSet<string> _inlining = new(StringComparer.Ordinal);
+
+            /// <summary>The root has versioned types, so streams need the writer and reader that support them.</summary>
+            private bool _versionedStreams;
 
             public MethodEmitter(ContainingTypeEmitter owner, GenerationMethod method)
             {
@@ -563,6 +568,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line(signature);
                 builder.Line("{");
                 builder.Indent();
+
+                // decided once here, while generating: roots without versioned types get the same code as always
+                _versionedStreams = _owner.ContainsVersioned(_method.RootType);
 
                 if (_method.Operation == OperationKind.Reader)
                 {
@@ -586,7 +594,27 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 {
                     EmitWriterValueSetup(builder);
                     EmitWriterSetup(builder);
-                    if (!TryEmitWrite(_method.RootType, builder, out error, suppressNullCheck: !_owner.IsNullable(_method.RootType)))
+                    if (IsVersionedStreamWriter)
+                    {
+                        // the root body can return early (null root), so it is a function the writer is returned after.
+                        // A failed write gives the writer back too, so the next call can reuse it
+                        builder.Line("try");
+                        builder.Line("{");
+                        builder.Indent();
+                        builder.Line($"{WriteRefMethodName}(writer, value, encoding);");
+                        builder.Line("BoisVersioned.ReturnWriter(writer);");
+                        builder.Unindent();
+                        builder.Line("}");
+                        builder.Line("catch");
+                        builder.Line("{");
+                        builder.Indent();
+                        builder.Line("BoisVersioned.DiscardWriter(writer);");
+                        builder.Line("throw;");
+                        builder.Unindent();
+                        builder.Line("}");
+                        EmitWriteRefLocalFunction(builder);
+                    }
+                    else if (!TryEmitWrite(_method.RootType, builder, out error, suppressNullCheck: !_owner.IsNullable(_method.RootType)))
                     {
                         _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
                         builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
@@ -610,28 +638,24 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("}");
             }
 
-            private string EnsureReadFunction(ITypeSymbol type)
+            private string EnsureReadFunction(ITypeSymbol type) => EnsureFunction(FunctionKind.Reader, "ReadType", type);
+
+            private string EnsureWriteFunction(ITypeSymbol type) => EnsureFunction(FunctionKind.Writer, "WriteType", type);
+
+            /// <summary>Reads a versioned type written in today's format. Cold, so the hot size path stays small when versioned types nest.</summary>
+            private string EnsureLegacyFunction(ITypeSymbol type) => EnsureFunction(FunctionKind.Legacy, "ReadLegacyType", type);
+
+            private string EnsureSkipFunction(ITypeSymbol type) => EnsureFunction(FunctionKind.Skip, "SkipType", type);
+
+            private string EnsureFunction(FunctionKind kind, string prefix, ITypeSymbol type)
             {
                 type = _owner.LocalFunctionType(type);
-                var key = _owner.TypeKey(type);
-                if (_readFunctions.TryGetValue(key, out var existing))
+                var key = (kind, _owner.TypeKey(type));
+                if (_functions.TryGetValue(key, out var existing))
                     return existing.Name;
 
-                var function = new LocalFunctionModel(OperationKind.Reader, type, $"ReadType{_id++}");
-                _readFunctions.Add(key, function);
-                _pending.Enqueue(function);
-                return function.Name;
-            }
-
-            private string EnsureWriteFunction(ITypeSymbol type)
-            {
-                type = _owner.LocalFunctionType(type);
-                var key = _owner.TypeKey(type);
-                if (_writeFunctions.TryGetValue(key, out var existing))
-                    return existing.Name;
-
-                var function = new LocalFunctionModel(OperationKind.Writer, type, $"WriteType{_id++}");
-                _writeFunctions.Add(key, function);
+                var function = new LocalFunctionModel(kind, type, $"{prefix}{_id++}");
+                _functions.Add(key, function);
                 _pending.Enqueue(function);
                 return function.Name;
             }
@@ -639,7 +663,31 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private bool ShouldUseNestedFunction(ITypeSymbol type)
             {
                 var key = _owner.TypeKey(_owner.LocalFunctionType(type));
-                return _nestedFunctionUseCounts.TryGetValue(key, out var count) && count > 1;
+                // a type that contains itself, directly or through other types, would be inlined forever
+                return _inlining.Contains(key) || (_nestedFunctionUseCounts.TryGetValue(key, out var count) && count > 1);
+            }
+
+            private InlineScope Inlining(ITypeSymbol type) => new(_inlining, _owner.TypeKey(_owner.LocalFunctionType(type)));
+
+            /// <summary>Marks a type as being emitted until it is disposed.</summary>
+            private readonly struct InlineScope : IDisposable
+            {
+                private readonly HashSet<string> _types;
+                private readonly string _key;
+                private readonly bool _added;
+
+                public InlineScope(HashSet<string> types, string key)
+                {
+                    _types = types;
+                    _key = key;
+                    _added = types.Add(key);
+                }
+
+                public void Dispose()
+                {
+                    if (_added)
+                        _types.Remove(_key);
+                }
             }
 
             private void CountNestedFunctionUses(ITypeSymbol type)
@@ -694,24 +742,38 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             private void EmitLocalFunction(CodeBuilder builder, LocalFunctionModel function)
             {
-                if (function.Operation == OperationKind.Reader)
-                    EmitReadLocalFunction(builder, function);
-                else
-                    EmitWriteLocalFunction(builder, function);
+                switch (function.Kind)
+                {
+                    case FunctionKind.Reader:
+                        EmitReadLocalFunction(builder, function);
+                        break;
+                    case FunctionKind.Writer:
+                        EmitWriteLocalFunction(builder, function);
+                        break;
+                    case FunctionKind.Legacy:
+                        EmitReadLegacyLocalFunction(builder, function);
+                        break;
+                    default:
+                        EmitSkipLocalFunction(builder, function);
+                        break;
+                }
             }
 
-            private void EmitReadLocalFunction(CodeBuilder builder, LocalFunctionModel function)
+            private static void EmitReaderFunctionStart(CodeBuilder builder, string returnType, string name, string parameters)
             {
                 builder.Line();
-                builder.Line($"static {TypeName(function.Type)} {function.Name}<TReader>(ref TReader reader, global::System.Text.Encoding encoding)");
+                builder.Line($"static {returnType} {name}<TReader>(ref TReader reader{parameters})");
                 builder.Line("    where TReader : global::Salar.BinaryBuffers.IBufferReader");
                 builder.Line("#if NET9_0_OR_GREATER");
                 builder.Line("        , allows ref struct");
                 builder.Line("#endif");
                 builder.Line("{");
                 builder.Indent();
+            }
 
-                if (!TryEmitRead(function.Type, builder, out var error))
+            private void EmitFunctionEnd(CodeBuilder builder, bool ok, string error)
+            {
+                if (!ok)
                 {
                     _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
                     builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
@@ -719,6 +781,27 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
                 builder.Unindent();
                 builder.Line("}");
+            }
+
+            private void EmitReadLocalFunction(CodeBuilder builder, LocalFunctionModel function)
+            {
+                EmitReaderFunctionStart(builder, TypeName(function.Type), function.Name, ", global::System.Text.Encoding encoding");
+                var ok = TryEmitRead(function.Type, builder, out var error);
+                EmitFunctionEnd(builder, ok, error);
+            }
+
+            private void EmitReadLegacyLocalFunction(CodeBuilder builder, LocalFunctionModel function)
+            {
+                EmitReaderFunctionStart(builder, TypeName(function.Type), function.Name, ", int count, global::System.Text.Encoding encoding");
+                var ok = TryEmitReadLegacy(function.Type, builder, out var error);
+                EmitFunctionEnd(builder, ok, error);
+            }
+
+            private void EmitSkipLocalFunction(CodeBuilder builder, LocalFunctionModel function)
+            {
+                EmitReaderFunctionStart(builder, "void", function.Name, string.Empty);
+                var ok = TryEmitSkipBody(function.Type, builder, out var error);
+                EmitFunctionEnd(builder, ok, error);
             }
 
             private void EmitWriteLocalFunction(CodeBuilder builder, LocalFunctionModel function)
@@ -816,7 +899,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("}");
                 builder.Line();
 
-                builder.Line($"var reader = new StreamBufferReader({sourceName});");
+                // versioned types need a reader that knows its position and skips without allocating
+                builder.Line(_versionedStreams
+                    ? $"var reader = new BoisStreamReader({sourceName});"
+                    : $"var reader = new StreamBufferReader({sourceName});");
                 builder.Line($"return {ReadRefMethodName}(ref reader, encoding);");
             }
 
@@ -844,6 +930,27 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("}");
             }
 
+            private bool IsVersionedStreamWriter
+                => _versionedStreams && ((WriterSignature)_method.Signature).OutputKind == WriterOutputKind.Stream;
+
+            private string WriteRefMethodName => $"Write_Ref_{_method.Method.Name}";
+
+            /// <summary>
+            /// The root write for a stream with versioned types. Its writer is a <c>BoisBufferWriter</c>, so C# picks the
+            /// direct <c>BoisVersioned.Begin</c> and <c>End</c> overloads here, without type checks.
+            /// </summary>
+            private void EmitWriteRefLocalFunction(CodeBuilder builder)
+            {
+                builder.Line();
+                var valueType = TypeName(_method.RootType);
+                builder.Line($"static void {WriteRefMethodName}(BoisBufferWriter writer, {valueType} value, global::System.Text.Encoding encoding)");
+                builder.Line("{");
+                builder.Indent();
+
+                var ok = TryEmitWrite(_method.RootType, builder, out var error, suppressNullCheck: !_owner.IsNullable(_method.RootType));
+                EmitFunctionEnd(builder, ok, error);
+            }
+
             private void EmitWriterValueSetup(CodeBuilder builder)
             {
                 var signature = (WriterSignature)_method.Signature;
@@ -861,7 +968,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 switch (signature.OutputKind)
                 {
                     case WriterOutputKind.Stream:
-                        builder.Line($"var writer = new StreamBufferWriter({outputName});");
+                        builder.Line(_versionedStreams
+                            ? $"var writer = BoisVersioned.RentWriter({outputName});"
+                            : $"var writer = new StreamBufferWriter({outputName});");
                         break;
                     case WriterOutputKind.BufferWriter:
                         if (_method.Method.Parameters[signature.OutputParameterIndex].Name != "writer")
@@ -906,7 +1015,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 if (_owner.IsUnsupportedType(type))
                 {
-                    error = $"Type '{type.ToDisplayString()}' (DataTable/DataSet) is not supported by the BOIS source generator. Use the runtime serializer instead.";
+                    error = _owner.UnsupportedTypeError(type);
                     return false;
                 }
 
@@ -943,7 +1052,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 if (_owner.IsUnsupportedType(type))
                 {
-                    error = $"Type '{type.ToDisplayString()}' (DataTable/DataSet) is not supported by the BOIS source generator. Use the runtime serializer instead.";
+                    error = _owner.UnsupportedTypeError(type);
                     return false;
                 }
 
@@ -984,8 +1093,23 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 EmitEncodingSetup(builder, signature.EncodingParameterIndex);
             }
 
+            private static void EmitWriteNullAndReturn(CodeBuilder builder, string expression)
+            {
+                builder.Line($"if ({expression} is null)");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line("BoisPrimitiveWriters.WriteNullValue(ref writer);");
+                builder.Line("return;");
+                builder.Unindent();
+                builder.Line("}");
+            }
+
             private bool EmitWriteObject(ITypeSymbol type, CodeBuilder builder, out string error, bool suppressNullCheck = false, string expression = "value")
             {
+                using var scope = Inlining(type);
+                if (_owner.IsVersioned(type))
+                    return EmitWriteVersionedObject(type, builder, out error, suppressNullCheck, expression);
+
                 if (!_owner.TryGetMembers(type, out var members, out error))
                     return false;
 
@@ -998,15 +1122,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (!_owner.IsExplicitStruct(type))
                 {
                     if (!suppressNullCheck)
-                    {
-                        builder.Line($"if ({expression} is null)");
-                        builder.Line("{");
-                        builder.Indent();
-                        builder.Line("BoisPrimitiveWriters.WriteNullValue(ref writer);");
-                        builder.Line("return;");
-                        builder.Unindent();
-                        builder.Line("}");
-                    }
+                        EmitWriteNullAndReturn(builder, expression);
                     builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, {members.Length}u);");
                 }
 
@@ -1022,6 +1138,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             private bool EmitReadObject(ITypeSymbol type, CodeBuilder builder, out string error, bool setupEncoding = false, bool emitEncodingSetup = true)
             {
+                using var scope = Inlining(type);
+                if (_owner.IsVersioned(type))
+                    return EmitReadVersionedObject(type, builder, out error, setupEncoding && emitEncodingSetup);
+
                 if (!_owner.TryGetMembers(type, out var members, out error))
                     return false;
 
@@ -1045,10 +1165,6 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     builder.Indent();
                     builder.Line("return null!;");
                     builder.Unindent();
-                }
-                else
-                {
-                    builder.Line("uint? memberCount = null;");
                 }
                 if (setupEncoding && emitEncodingSetup)
                     EmitReaderEncodingSetup(builder);
@@ -1093,7 +1209,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 if (_owner.IsUnsupportedType(type))
                 {
-                    error = $"Type '{type.ToDisplayString()}' (DataTable/DataSet) is not supported by the BOIS source generator. Use the runtime serializer instead.";
+                    error = _owner.UnsupportedTypeError(type);
                     return false;
                 }
 
@@ -1169,7 +1285,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     return true;
                 }
 
-                var localName = Escape(member.Symbol.Name) + "Items";
+                // unique, because inline nested objects can have members with the same names
+                var id = _id++;
+                var localName = Escape(member.Symbol.Name) + "Items" + id;
                 if (member.Type is IArrayTypeSymbol memberArrayType)
                 {
                     EmitReadNestedArray(memberArrayType, target, localName, builder);
@@ -1195,7 +1313,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     return true;
                 }
 
-                var nestedValueName = Escape(member.Symbol.Name) + "Value";
+                var nestedValueName = Escape(member.Symbol.Name) + "Value" + id;
                 if (!EmitReadNestedComplex(member.Type, target, nestedValueName, builder, out error))
                     return false;
                 error = string.Empty;
@@ -1206,7 +1324,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 if (_owner.IsUnsupportedType(type))
                 {
-                    error = $"Type '{type.ToDisplayString()}' (DataTable/DataSet) is not supported by the BOIS source generator. Use the runtime serializer instead.";
+                    error = _owner.UnsupportedTypeError(type);
                     return false;
                 }
 
@@ -1257,6 +1375,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             private bool EmitReadObjectInto(ITypeSymbol type, string target, string localName, CodeBuilder builder, out string error, bool hasNullMarker)
             {
+                using var scope = Inlining(type);
+                if (_owner.IsVersioned(type))
+                    return EmitReadVersionedInto(type, target, builder, out error);
+
                 if (!_owner.TryGetMembers(type, out var members, out error))
                     return false;
 
@@ -1275,8 +1397,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
                 if (!_owner.IsExplicitStruct(type))
                 {
-                    builder.Line("memberCount = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
-                    builder.Line("if (memberCount is null)");
+                    var memberCount = localName + "Count";
+                    builder.Line($"var {memberCount} = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                    builder.Line($"if ({memberCount} is null)");
                     builder.Indent();
                     builder.Line($"{target} = null!;");
                     builder.Unindent();
@@ -1302,6 +1425,364 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 error = string.Empty;
                 return true;
             }
+
+            #region Versioned types
+
+            // Mirrors the runtime serializer's WriteVersionedObject, ReadVersionedObject and VersionedSkipper, so both
+            // serializers write the same bytes and read each other's data.
+
+            private void EmitSlotComment(ITypeSymbol type, ImmutableArray<SlotModel> slots, CodeBuilder builder)
+            {
+                foreach (var line in _owner.DescribeVersioned(type, slots).Split('\n'))
+                    builder.Line("// " + line);
+            }
+
+            /// <summary>
+            /// The byte size, then slots 1..N in slot order. N is the highest slot that is a member, so reserved slots at
+            /// the end are not written.
+            /// </summary>
+            private bool EmitWriteVersionedObject(
+                ITypeSymbol type, CodeBuilder builder, out string error, bool suppressNullCheck, string expression)
+            {
+                if (!_owner.TryGetVersionedSlots(type, out var slots, out error))
+                    return false;
+
+                EmitSlotComment(type, slots, builder);
+                if (!_owner.IsExplicitStruct(type) && !suppressNullCheck)
+                    EmitWriteNullAndReturn(builder, expression);
+
+                var start = $"start{_id++}";
+                builder.Line($"var {start} = BoisVersioned.Begin(ref writer);");
+
+                var lastMember = slots.Length - 1;
+                while (slots[lastMember].Member is null)
+                    lastMember--;
+
+                for (var i = 0; i <= lastMember; i++)
+                {
+                    var slot = slots[i];
+                    var ok = slot.Member is not null
+                        ? EmitWriteMember(slot.Member, builder, out error, expression)
+                        : EmitWriteReservedSlot(slot.ReservedType!, builder, out error);
+                    if (!ok)
+                        return false;
+                }
+
+                builder.Line($"BoisVersioned.End(ref writer, {start});");
+                error = string.Empty;
+                return true;
+            }
+
+            /// <summary>
+            /// A reserved slot holds the cheapest value of the removed member's type: null for types that can be null,
+            /// default(T) through the normal writer for the others.
+            /// </summary>
+            private bool EmitWriteReservedSlot(ITypeSymbol type, CodeBuilder builder, out string error)
+            {
+                error = string.Empty;
+                if (_owner.IsUnsupportedType(type))
+                {
+                    error = _owner.UnsupportedTypeError(type);
+                    return false;
+                }
+
+                var defaultValue = $"default({TypeName(type)}{(type.IsValueType ? string.Empty : "?")})";
+                if (_owner.TryGetBasicType(type, out var basicType))
+                {
+                    builder.Line(_owner.GetWriteStatement(type, basicType, defaultValue));
+                    return true;
+                }
+
+                if (_owner.IsEnum(type))
+                {
+                    builder.Line(_owner.GetEnumDefaultWriteStatement(type));
+                    return true;
+                }
+
+                if (_owner.IsNullable(type))
+                {
+                    // classes, collections, nullable structs and BoisSkip.Contract are all written as 0x40 when null
+                    builder.Line("BoisPrimitiveWriters.WriteNullValue(ref writer);");
+                    return true;
+                }
+
+                if (_owner.TryGetDictionaryInfo(type, out _) || _owner.TryGetCollectionInfo(type, out _))
+                {
+                    error = $"Reserved slot type '{ContractTypeName(type)}' is a struct collection, which is not supported in a reserved slot.";
+                    return false;
+                }
+
+                // a struct: default(T) through its own writer
+                var local = $"reserved{_id++}";
+                builder.Line($"var {local} = {defaultValue};");
+                return EmitWriteNestedComplex(type, local, builder, out error);
+            }
+
+            /// <summary>
+            /// Reads a versioned type into a local that is returned. Used for roots and local functions.
+            /// </summary>
+            private bool EmitReadVersionedObject(ITypeSymbol type, CodeBuilder builder, out string error, bool setupEncoding)
+            {
+                if (setupEncoding)
+                    EmitReaderEncodingSetup(builder);
+
+                var result = $"result{_id++}";
+                builder.Line($"{TypeName(type)} {result} = default!;");
+                if (!EmitReadVersionedInto(type, result, builder, out error))
+                    return false;
+
+                builder.Line($"return {result};");
+                return true;
+            }
+
+            /// <summary>
+            /// Reads a versioned type into <paramref name="target"/>. The hot path, a size prefix, is inline. Data in
+            /// today's format (a member count, written before the type became versioned) is read by a function,
+            /// so the code stays small when versioned types nest.
+            /// </summary>
+            private bool EmitReadVersionedInto(ITypeSymbol type, string target, CodeBuilder builder, out string error)
+            {
+                if (!_owner.TryGetVersionedSlots(type, out var slots, out error) ||
+                    !_owner.TryGetCreationExpression(type, out var creation, out error))
+                    return false;
+
+                var isStruct = _owner.IsExplicitStruct(type);
+                var typeName = Literal(ContractTypeName(type));
+                var legacy = EnsureLegacyFunction(type);
+                var id = _id++;
+                var format = $"format{id}";
+                var value = $"value{id}";
+                var instance = $"obj{id}";
+                var end = $"end{id}";
+                var skipRest = $"SkipRest{id}";
+
+                EmitSlotComment(type, slots, builder);
+                var allowNull = isStruct ? "false" : "true";
+                builder.Line($"var {format} = BoisVersioned.ReadPrefix(ref reader, {slots.Length}, {allowNull}, {typeName}, out var {value});");
+                builder.Line($"if ({format} == BoisVersioned.PrefixSize)");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line($"var {instance} = {creation};");
+                builder.Line($"long {end} = (long)reader.Position + {value};");
+                foreach (var slot in slots)
+                {
+                    builder.Line($"if (reader.Position >= {end}) goto {skipRest};");
+                    if (!EmitReadSlot(slot, instance, builder, out error))
+                        return false;
+                }
+
+                // slots from a newer version are jumped over
+                builder.Unindent();
+                builder.Line($"{skipRest}:");
+                builder.Indent();
+                builder.Line($"if (reader.Position != {end}) BoisVersioned.SkipTo(ref reader, {end}, {typeName});");
+                builder.Line($"{target} = {instance};");
+                builder.Unindent();
+                builder.Line("}");
+
+                if (isStruct)
+                {
+                    builder.Line("else");
+                    builder.Indent();
+                    builder.Line($"{target} = {legacy}(ref reader, {value}, encoding);");
+                    builder.Unindent();
+                }
+                else
+                {
+                    builder.Line($"else if ({format} == BoisVersioned.PrefixMemberCount)");
+                    builder.Indent();
+                    builder.Line($"{target} = {legacy}(ref reader, {value}, encoding);");
+                    builder.Unindent();
+                    builder.Line("else");
+                    builder.Indent();
+                    builder.Line($"{target} = null!;");
+                    builder.Unindent();
+                }
+
+                error = string.Empty;
+                return true;
+            }
+
+            /// <summary>
+            /// Data in today's format: member i is slot i, and the count says how many there are.
+            /// </summary>
+            private bool TryEmitReadLegacy(ITypeSymbol type, CodeBuilder builder, out string error)
+            {
+                using var scope = Inlining(type);
+                if (!_owner.TryGetVersionedSlots(type, out var slots, out error) ||
+                    !_owner.TryGetCreationExpression(type, out var creation, out error))
+                    return false;
+
+                builder.Line($"var instance = {creation};");
+                for (var i = 0; i < slots.Length; i++)
+                {
+                    builder.Line($"if (count < {i + 1})");
+                    builder.Indent();
+                    builder.Line("return instance;");
+                    builder.Unindent();
+                    if (!EmitReadSlot(slots[i], "instance", builder, out error))
+                        return false;
+                }
+
+                builder.Line("return instance;");
+                return true;
+            }
+
+            /// <summary>
+            /// One slot in its own block, so the locals of different slots don't clash. A member is read into the
+            /// instance, a reserved slot is skipped by its type.
+            /// </summary>
+            private bool EmitReadSlot(SlotModel slot, string instance, CodeBuilder builder, out string error)
+            {
+                builder.Line("{");
+                builder.Indent();
+                var ok = slot.Member is not null
+                    ? EmitReadMemberInto(slot.Member, instance, builder, out error)
+                    : TryEmitSkip(slot.ReservedType!, member: true, builder, out error);
+                builder.Unindent();
+                builder.Line("}");
+                return ok;
+            }
+
+            /// <summary>
+            /// Skips one value of a removed member, by its type. Runs on every read, so it never creates objects or strings.
+            /// </summary>
+            /// <param name="member">The value is a member, where classes get a has-value byte first.</param>
+            private bool TryEmitSkip(ITypeSymbol type, bool member, CodeBuilder builder, out string error)
+            {
+                error = string.Empty;
+                if (_owner.IsUnsupportedType(type))
+                {
+                    error = _owner.UnsupportedTypeError(type);
+                    return false;
+                }
+
+                if (_owner.IsSkipContract(type))
+                {
+                    EmitSkipStatement(builder, "BoisVersioned.SkipContract(ref reader);", member);
+                    return true;
+                }
+
+                if (_owner.TryGetBasicType(type, out var basicType))
+                {
+                    builder.Line(_owner.GetSkipStatement(type, basicType));
+                    return true;
+                }
+
+                if (_owner.IsEnum(type))
+                {
+                    builder.Line($"_ = {_owner.GetEnumReadExpression(type)};");
+                    return true;
+                }
+
+                // collections have no has-value byte: null is their count
+                var isCollection = type is IArrayTypeSymbol || _owner.TryGetDictionaryInfo(type, out _) ||
+                                   _owner.TryGetCollectionInfo(type, out _) || _owner.IsNameValueCollection(type);
+                var hasValueByte = !isCollection && (_owner.IsNullableValueType(type) || (member && !type.IsValueType));
+                EmitSkipStatement(builder, $"{EnsureSkipFunction(type)}(ref reader);", hasValueByte);
+                return true;
+            }
+
+            private static void EmitSkipStatement(CodeBuilder builder, string statement, bool hasValueByte)
+            {
+                if (!hasValueByte)
+                {
+                    builder.Line(statement);
+                    return;
+                }
+
+                builder.Line("if (reader.ReadByte() != 0b01000000)");
+                builder.Indent();
+                builder.Line(statement);
+                builder.Unindent();
+            }
+
+            private bool TryEmitSkipBody(ITypeSymbol type, CodeBuilder builder, out string error)
+            {
+                if (type is IArrayTypeSymbol arrayType)
+                    return EmitSkipItems(builder, out error, arrayType.ElementType);
+
+                if (_owner.TryGetDictionaryInfo(type, out var dictionaryInfo))
+                    return EmitSkipItems(builder, out error, dictionaryInfo.KeyType, dictionaryInfo.ValueType);
+
+                if (_owner.TryGetCollectionInfo(type, out var collectionInfo))
+                    return EmitSkipItems(builder, out error, collectionInfo.ElementType);
+
+                if (_owner.IsNameValueCollection(type))
+                {
+                    var text = _owner.StringType;
+                    return EmitSkipItems(builder, out error, text, text);
+                }
+
+                if (_owner.IsVersioned(type))
+                    return EmitSkipVersioned(type, builder, out error);
+
+                if (!_owner.TryGetMembers(type, out var members, out error))
+                    return false;
+
+                if (members.Length > 0 && !_owner.IsExplicitStruct(type))
+                {
+                    builder.Line("if (BoisNumericSerializers.ReadVarUInt32Nullable(ref reader) is null)");
+                    builder.Indent();
+                    builder.Line("return;");
+                    builder.Unindent();
+                }
+
+                foreach (var member in members)
+                {
+                    if (!TryEmitSkip(member.Type, member: true, builder, out error))
+                        return false;
+                }
+
+                return true;
+            }
+
+            /// <summary>
+            /// A count (null for a null collection), then that many items, or keys and values.
+            /// </summary>
+            private bool EmitSkipItems(CodeBuilder builder, out string error, ITypeSymbol first, ITypeSymbol? second = null)
+            {
+                builder.Line("var count = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line("if (count is null)");
+                builder.Indent();
+                builder.Line("return;");
+                builder.Unindent();
+                builder.Line("var itemCount = BoisPrimitiveReaders.CheckedCount(ref reader, count.Value);");
+                builder.Line("for (var i = 0; i < itemCount; i++)");
+                builder.Line("{");
+                builder.Indent();
+                var ok = TryEmitSkip(first, member: false, builder, out error) &&
+                         (second is null || TryEmitSkip(second, member: false, builder, out error));
+                builder.Unindent();
+                builder.Line("}");
+                return ok;
+            }
+
+            /// <summary>
+            /// A versioned object is jumped over by its size. Only data in today's format needs its slots skipped one by one.
+            /// </summary>
+            private bool EmitSkipVersioned(ITypeSymbol type, CodeBuilder builder, out string error)
+            {
+                if (!_owner.TryGetVersionedSlots(type, out var slots, out error))
+                    return false;
+
+                var allowNull = _owner.IsExplicitStruct(type) ? "false" : "true";
+                builder.Line($"var count = BoisVersioned.SkipVersioned(ref reader, {slots.Length}, {allowNull}, {Literal(ContractTypeName(type))});");
+                for (var i = 0; i < slots.Length; i++)
+                {
+                    builder.Line($"if (count < {i + 1})");
+                    builder.Indent();
+                    builder.Line("return;");
+                    builder.Unindent();
+                    var slotType = slots[i].Member?.Type ?? slots[i].ReservedType!;
+                    if (!TryEmitSkip(slotType, member: true, builder, out error))
+                        return false;
+                }
+
+                return true;
+            }
+
+            #endregion
 
             private void EmitReadNestedArray(IArrayTypeSymbol arrayType, string target, string localName, CodeBuilder builder)
             {
@@ -1726,7 +2207,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         {
             if (IsUnsupportedType(type))
             {
-                error = $"Type '{type.ToDisplayString()}' (DataTable/DataSet) is not supported by the BOIS source generator. Use the runtime serializer instead.";
+                error = UnsupportedTypeError(type);
                 return false;
             }
             if (IsNullableComplex(type))
@@ -1738,10 +2219,8 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             return true;
         }
 
-        public bool TryGetMembers(ITypeSymbol type, out ImmutableArray<MemberModel> members, out string error)
+        private static ContractOptions ReadContractOptions(ITypeSymbol type)
         {
-            error = string.Empty;
-            var ordered = new List<MemberModel>();
             var readFields = true;
             var readProps = true;
             AttributeData? contract = null;
@@ -1769,10 +2248,39 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 }
             }
 
-            if (versioned)
-                return TryGetVersionedMembers(type, contract!, readFields, readProps, out members, out error);
+            return new ContractOptions(contract, readFields, readProps, versioned, hasReservation);
+        }
 
-            if (hasReservation)
+        public bool IsVersioned(ITypeSymbol type) => ReadContractOptions(Bare(type)).Versioned;
+
+        /// <summary><c>typeof(BoisSkip.Contract)</c> in a reservation: a removed versioned class.</summary>
+        public bool IsSkipContract(ITypeSymbol type) => type.ToDisplayString() == SkipContractName;
+
+        public string UnsupportedTypeError(ITypeSymbol type)
+            => $"Type '{type.ToDisplayString()}' (DataTable/DataSet) is not supported by the BOIS source generator. " +
+               "Use the runtime serializer instead.";
+
+        public bool TryGetMembers(ITypeSymbol type, out ImmutableArray<MemberModel> members, out string error)
+        {
+            error = string.Empty;
+            var ordered = new List<MemberModel>();
+            var options = ReadContractOptions(type);
+            var readFields = options.ReadFields;
+            var readProps = options.ReadProps;
+
+            if (options.Versioned)
+            {
+                if (!TryGetVersionedSlots(type, options, out var slots, out error))
+                {
+                    members = ImmutableArray<MemberModel>.Empty;
+                    return false;
+                }
+
+                members = slots.Where(static slot => slot.Member is not null).Select(static slot => slot.Member!).ToImmutableArray();
+                return true;
+            }
+
+            if (options.HasReservation)
             {
                 error = VersionedContractRules.ReservedOnNonVersionedType(ContractTypeName(type));
                 ReportVersionedProblems(type, [new VersionedProblem(error, null)], type.Locations.FirstOrDefault());
@@ -1817,6 +2325,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         }
 
         private const string ReservedAttributeName = "Salar.Bois.CodeGen.BoisReservedAttribute";
+        private const string SkipContractName = "Salar.Bois.CodeGen.BoisSkip.Contract";
 
         private static readonly SymbolDisplayFormat ContractTypeNameFormat = new(
             typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypes,
@@ -1830,14 +2339,81 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             => type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(ContractTypeNameFormat);
 
         /// <summary>
-        /// Members of a versioned type in slot order. Checks the versioned rules and reports each broken rule once.
+        /// Every slot of a versioned type, in slot order: its member, or the type of its reservation.
         /// </summary>
-        private bool TryGetVersionedMembers(ITypeSymbol type, AttributeData contract, bool readFields, bool readProps,
-            out ImmutableArray<MemberModel> members, out string error)
+        public bool TryGetVersionedSlots(ITypeSymbol type, out ImmutableArray<SlotModel> slots, out string error)
+            => TryGetVersionedSlots(type, ReadContractOptions(type), out slots, out error);
+
+        /// <summary>
+        /// The slot list as text, the same as <c>BoisContractInfo.Describe</c> of the runtime serializer.
+        /// </summary>
+        public string DescribeVersioned(ITypeSymbol type, ImmutableArray<SlotModel> slots)
         {
+            var described = new VersionedSlot[slots.Length];
+            for (var i = 0; i < slots.Length; i++)
+            {
+                var slot = slots[i];
+                described[i] = slot.Member is not null
+                    ? new VersionedSlot(slot.Slot, new VersionedMember(
+                        slot.Member.Symbol.Name, ContractTypeName(slot.Member.Type), slot.Slot, false, true, null), null)
+                    : new VersionedSlot(slot.Slot, null, new VersionedReservation(
+                        slot.Slot, ContractTypeName(slot.ReservedType!), true, null));
+            }
+
+            return VersionedContractRules.Describe(ContractTypeName(type), described);
+        }
+
+        /// <summary>
+        /// Whether the type, or anything it contains, is versioned. Such roots need the writer and reader that support it.
+        /// Reserved slots don't matter: they are only in versioned types, which are found first.
+        /// </summary>
+        public bool ContainsVersioned(ITypeSymbol type) => ContainsVersioned(type, new HashSet<string>(StringComparer.Ordinal));
+
+        private bool ContainsVersioned(ITypeSymbol type, HashSet<string> visited)
+        {
+            if (!visited.Add(TypeKey(type)) || TryGetBasicType(type, out _) || IsEnum(type) || IsUnsupportedType(type))
+                return false;
+
+            if (type is IArrayTypeSymbol arrayType)
+                return ContainsVersioned(arrayType.ElementType, visited);
+            if (TryGetDictionaryInfo(type, out var dictionaryInfo))
+                return ContainsVersioned(dictionaryInfo.KeyType, visited) || ContainsVersioned(dictionaryInfo.ValueType, visited);
+            if (TryGetCollectionInfo(type, out var collectionInfo))
+                return ContainsVersioned(collectionInfo.ElementType, visited);
+            if (IsNameValueCollection(type))
+                return false;
+
+            if (IsVersioned(type))
+                return true;
+
+            if (!TryGetMembers(type, out var members, out _))
+                return false;
+
+            foreach (var member in members)
+            {
+                if (ContainsVersioned(member.Type, visited))
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Checks the versioned rules and reports each broken rule once.
+        /// </summary>
+        private bool TryGetVersionedSlots(ITypeSymbol type, ContractOptions options, out ImmutableArray<SlotModel> slots, out string error)
+        {
+            if (!options.Versioned)
+            {
+                slots = ImmutableArray<SlotModel>.Empty;
+                error = $"Type '{ContractTypeName(type)}' is not versioned.";
+                return false;
+            }
+
+            var contract = options.Contract!;
             var candidates = new List<VersionedMember>();
             var propertyNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var symbol in EnumerateMembers(type, readFields, readProps))
+            foreach (var symbol in EnumerateMembers(type, options.ReadFields, options.ReadProps))
             {
                 if (symbol is IFieldSymbol field)
                 {
@@ -1882,23 +2458,31 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             var typeName = ContractTypeName(type);
             var problems = new List<VersionedProblem>();
-            var slots = VersionedContractRules.Build(typeName, candidates, reservations, problems);
+            var built = VersionedContractRules.Build(typeName, candidates, reservations, problems);
             if (problems.Count > 0)
             {
                 ReportVersionedProblems(type, problems, contract.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? type.Locations.FirstOrDefault());
                 error = $"Type '{typeName}' is not a valid versioned contract. See the BOISGEN003 errors.";
-                members = ImmutableArray<MemberModel>.Empty;
+                slots = ImmutableArray<SlotModel>.Empty;
                 return false;
             }
 
-            var ordered = ImmutableArray.CreateBuilder<MemberModel>(slots.Length);
-            foreach (var slot in slots)
+            var ordered = ImmutableArray.CreateBuilder<SlotModel>(built.Length);
+            foreach (var slot in built)
             {
                 if (slot.Member?.Source is ISymbol symbol)
-                    ordered.Add(new MemberModel(symbol, symbol is IFieldSymbol f ? f.Type : ((IPropertySymbol)symbol).Type, slot.Slot));
+                {
+                    var memberType = symbol is IFieldSymbol f ? f.Type : ((IPropertySymbol)symbol).Type;
+                    ordered.Add(new SlotModel(slot.Slot, new MemberModel(symbol, memberType, slot.Slot), null));
+                }
+                else
+                {
+                    var reservation = (AttributeData)slot.Reservation!.Source!;
+                    ordered.Add(new SlotModel(slot.Slot, null, (ITypeSymbol)reservation.ConstructorArguments[1].Value!));
+                }
             }
 
-            members = ordered.ToImmutable();
+            slots = ordered.ToImmutable();
             error = string.Empty;
             return true;
         }
@@ -2219,6 +2803,24 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             }
         }
 
+        /// <summary>
+        /// Skips a removed basic member without creating it: strings and byte arrays are jumped over by their length,
+        /// everything else is a read that creates nothing on the heap.
+        /// </summary>
+        public string GetSkipStatement(ITypeSymbol type, BasicType basicType) => basicType switch
+        {
+            BasicType.String or BasicType.ByteArray or BasicType.Uri or BasicType.Version => "BoisVersioned.SkipBytes(ref reader);",
+            _ => $"_ = {GetReadExpression(type, basicType)};"
+        };
+
+        /// <summary>
+        /// A removed enum member is written as its default: null when it was nullable.
+        /// </summary>
+        public string GetEnumDefaultWriteStatement(ITypeSymbol type)
+            => IsNullableValueType(type)
+                ? $"BoisPrimitiveWriters.{GetEnumHelperName(type, "WriteEnum")}(ref writer, null, true);"
+                : GetEnumWriteStatement(type, $"default({Bare(type).ToDisplayString(QualifiedTypeFormat)})");
+
         public string GetEnumWriteStatement(ITypeSymbol type, string expression)
         {
             var enumExpression = IsNullableValueType(type)
@@ -2341,7 +2943,8 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         public bool IsEnum(ITypeSymbol type) => Bare(type).TypeKind == TypeKind.Enum;
         public bool IsExplicitStruct(ITypeSymbol type) => Bare(type).IsValueType && Bare(type).TypeKind != TypeKind.Enum && Bare(type).SpecialType == SpecialType.None;
         public bool IsNullable(ITypeSymbol type) => !Bare(type).IsValueType || IsNullableValueType(type);
-        private bool IsNullableValueType(ITypeSymbol type) => type is INamedTypeSymbol named && Equal(named.OriginalDefinition, _nullableType);
+        public bool IsNullableValueType(ITypeSymbol type) => type is INamedTypeSymbol named && Equal(named.OriginalDefinition, _nullableType);
+        public ITypeSymbol StringType => _compilation.GetSpecialType(SpecialType.System_String);
         private bool IsNullableComplex(ITypeSymbol type) => IsNullableValueType(type) && !TryGetBasicType(type, out _) && !IsEnum(type);
         private ITypeSymbol Bare(ITypeSymbol type) => type is INamedTypeSymbol named && named.IsGenericType && named.ConstructedFrom.SpecialType == SpecialType.System_Nullable_T ? named.TypeArguments[0] : type;
         private bool EqualOrDerivedFrom(ITypeSymbol type, ITypeSymbol? baseType)
@@ -2374,8 +2977,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
     }
 
     private sealed record GenerationMethod(IMethodSymbol Method, INamedTypeSymbol ContainingType, OperationKind Operation, ITypeSymbol RootType, MethodSignature Signature);
-    private sealed record LocalFunctionModel(OperationKind Operation, ITypeSymbol Type, string Name);
+    private sealed record LocalFunctionModel(FunctionKind Kind, ITypeSymbol Type, string Name);
     private sealed record MemberModel(ISymbol Symbol, ITypeSymbol Type, int Index);
+    private sealed record SlotModel(int Slot, MemberModel? Member, ITypeSymbol? ReservedType);
+    private sealed record ContractOptions(AttributeData? Contract, bool ReadFields, bool ReadProps, bool Versioned, bool HasReservation);
     private sealed record CollectionInfo(ITypeSymbol Type, ITypeSymbol ElementType);
     private sealed record DictionaryInfo(ITypeSymbol Type, ITypeSymbol KeyType, ITypeSymbol ValueType);
     private abstract record MethodSignature(int? EncodingParameterIndex);
@@ -2383,6 +2988,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
     private sealed record WriterSignature(WriterOutputKind OutputKind, int ModelParameterIndex, int OutputParameterIndex, int PositionParameterIndex, int LengthParameterIndex, int? EncodingParameterIndex) : MethodSignature(EncodingParameterIndex);
 
     private enum OperationKind { Reader, Writer }
+    private enum FunctionKind { Reader, Writer, Legacy, Skip }
     private enum ReaderInputKind { Stream, BufferReader, ByteArray, ByteArraySegment, ReadOnlyByteSpan, ByteSpan }
     private enum WriterOutputKind { Stream, BufferWriter, ByteArray, ByteSpan }
 

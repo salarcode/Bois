@@ -161,9 +161,17 @@ namespace Salar.Bois
 		private void SerializeVersioned<T>(T obj, Stream output)
 		{
 			var writer = BoisBufferWriter.Rent(output);
-
-			Serialize<T, BoisBufferWriter>(obj, ref writer);
-			writer.Return();
+			try
+			{
+				Serialize<T, BoisBufferWriter>(obj, ref writer);
+				writer.Return();
+			}
+			catch
+			{
+				// the next call can reuse the writer
+				writer.Discard();
+				throw;
+			}
 		}
 
 		/// <summary>
@@ -207,8 +215,17 @@ namespace Salar.Bois
 			if (BoisTypeCache.ContainsVersioned(type))
 			{
 				var versionedWriter = BoisBufferWriter.Rent(output);
-				Serialize(obj, type, versionedWriter);
-				versionedWriter.Return();
+				try
+				{
+					Serialize(obj, type, versionedWriter);
+					versionedWriter.Return();
+				}
+				catch
+				{
+					versionedWriter.Discard();
+					throw;
+				}
+
 				return;
 			}
 

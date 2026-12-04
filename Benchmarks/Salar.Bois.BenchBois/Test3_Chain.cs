@@ -28,12 +28,12 @@ public class Test3_Node
     public Test3_Node Next { get; set; }
 }
 
-[BoisContract(Versioned = true)]
+[BoisContract(Versioned = true), CodeGen.BoisContract(Versioned = true)]
 public class Test3_ChainVersioned : IBenchmarkTestObject
 {
-    [BoisMember(1)] 
+    [BoisMember(1), CodeGen.BoisMember(1)] 
     public string Name { get; set; }
-    [BoisMember(2)] 
+    [BoisMember(2), CodeGen.BoisMember(2)] 
     public Test3_NodeVersioned Head { get; set; }
 
     public Test3_ChainVersioned()
@@ -44,13 +44,13 @@ public class Test3_ChainVersioned : IBenchmarkTestObject
     }
 }
 
-[BoisContract(Versioned = true)]
+[BoisContract(Versioned = true), CodeGen.BoisContract(Versioned = true)]
 public class Test3_NodeVersioned
 {
-    [BoisMember(1)]
+    [BoisMember(1), CodeGen.BoisMember(1)]
     public string Text { get; set; }
-    [BoisMember(2)]
+    [BoisMember(2), CodeGen.BoisMember(2)]
     public List<int> Values { get; set; }
-    [BoisMember(3)]
+    [BoisMember(3), CodeGen.BoisMember(3)]
     public Test3_NodeVersioned Next { get; set; }
 }

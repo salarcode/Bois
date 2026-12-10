@@ -25,15 +25,14 @@
 		<PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
 		<PackageTags>Binary Serializer Serialization Serialize Compact BOIS SourceGenerator CodeGeneration</PackageTags>
 		<PackageReleaseNotes>
-			* Versioned contracts: [BoisContract(Versioned = true)] lets a type add, remove, rename and reorder members while old and new versions read each other's data. Members get permanent slot numbers with [BoisMember(n)], and removed ones are kept with [BoisReserved].
-			* Each versioned class in a hierarchy has its own slots, starting at 1, and its own size-prefixed block, so a base class can grow on its own. A base class with members must be versioned too.
-			* Generated files list the slots of each versioned type in a comment, for code review.
-			* New setting BoisCodeGen.MaxVersionedObjectLength.
-			* Nullable struct members are supported, and nullable struct items in lists, arrays, sets and dictionary values (for example List of Point?), with the same bytes as Salar.Bois. Older versions can't read data where such a collection has a value.
-			* Dictionary keys of a nullable struct type are supported, with the same bytes as Salar.Bois.
-			* Types that are not versioned write the same bytes as Salar.Bois.
-			* Breaking: the generator now lists members the same way as Salar.Bois for types that are not versioned. This changes the data of types with override or new members, fields and properties on more than one class level, non-public setters or getters, or readonly fields. Data saved by the generator for these types before can't be read.
-			* Non-public setters and getters, init-only setters and readonly fields are now serialized, as in Salar.Bois. On targets before .NET 8, or before .NET 9 for generic types, the generator reports BOISGEN004 for these members.
+			* Versioned contracts: [BoisContract(Versioned = true)] supports adding, removing, renaming, and reordering members with backward and forward compatibility. Assign permanent slots with [BoisMember(n)] and mark removed ones with [BoisReserved].
+			* Each versioned class in a hierarchy has its own slots starting at 1 and its own size-prefixed block, letting base classes grow independently. Base classes with members must also be versioned.
+			* Generated files list each versioned type's slots in a comment, for code review.
+			* New setting: BoisCodeGen.MaxVersionedObjectLength.
+			* Unversioned types now write the same bytes as Salar.Bois.
+			* Breaking: members of unversioned types are now listed the same way as Salar.Bois. This changes the data of types with override or new members, fields and properties on more than one class level, non-public setters or getters, or readonly fields. Data saved by older versions for these types can't be read.
+			* Non-public setters and getters, init-only setters, and readonly fields are now serialized. Before .NET 8 (.NET 9 for generic types), these members give a BOISGEN004 error.
+			* Nullable struct members are supported, and so are nullable struct items and dictionary keys (such as List of Point?) in lists, arrays, sets, and dictionaries. Older versions cannot read data when these collections have a value.
 		</PackageReleaseNotes>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 		<IncludeBuildOutput>true</IncludeBuildOutput>

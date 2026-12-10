@@ -45,18 +45,9 @@ namespace Salar.Bois.Types
 		{
 			lock (_writerLock)
 			{
-				var oldBucket = _buckets;
-
+				// readers don't lock and may still walk the old table, so it is left as it is for the GC
 				_size = 0;
-				_buckets = new Entry[oldBucket.Length];
-
-				for (int i = oldBucket.Length - 1; i >= 0; i--)
-				{
-					// releasing the reference
-					oldBucket[i].Next = null;
-					oldBucket[i].Value = default(T);
-					oldBucket[i].Key = null;
-				}
+				Volatile.Write(ref _buckets, new Entry[_buckets.Length]);
 			}
 		}
 

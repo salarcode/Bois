@@ -26,7 +26,15 @@
 		<PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
 		<PackageLicenseFile>LICENSE.md</PackageLicenseFile>
 		<PackageReleaseNotes>
-			* Non-nullable struct members are now serialized, changing the binary format for types that have them. This is a breaking change.
+			* Versioned contracts: [BoisContract(Versioned = true)] lets a type add, remove, rename and reorder members while old and new versions read each other's data. Members get permanent slot numbers with [BoisMember(n)], and removed ones are kept with [BoisReserved].
+			* Each versioned class in a hierarchy has its own slots, starting at 1, and its own size-prefixed block, so a base class can grow on its own. A base class with members must be versioned too.
+			* BoisContractInfo.Describe lists a type's slots for snapshot tests, grouped by class for hierarchies.
+			* New setting BoisSerializer.MaxVersionedObjectLength.
+			* No format change for types that are not versioned, except nullable struct items and dictionary keys (see the fixes below).
+			* Fix: a null class item in a list, an array or a dictionary value threw NullReferenceException.
+			* Fix: BoisSerializer.ClearCache() threw NullReferenceException.
+			* Fix: items of a nullable struct type in lists, arrays, sets and dictionary values (for example List of Point?) were read back as null. Data saved before still reads the same. Older versions can't read new data where such a collection has a value.
+			* Fix: dictionary keys of a nullable struct type were not saved, so the data could not be read back. They are saved now. Data saved before with entries throws InvalidDataException, because it has no keys. Older versions can't read the new data.
 		</PackageReleaseNotes>
 		<PackageTags>Binary Serializer Serialization Serialize Compact BOIS JSON LZ4 Compressed</PackageTags>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>

@@ -20,42 +20,58 @@ namespace Salar.Bois.NetFx.Tests.Tests;
 [BoisReserved(4, typeof(BoisSkip.Contract))]
 public class VrOrder
 {
-	[BoisMember(1)] public int Id { get; set; }
-	[BoisMember(3)] public decimal? Discount { get; set; }
-	[BoisMember(5)] public List<VrOrderLine> Lines { get; set; }
-	[BoisMember(false)] public string DisplayText { get; set; }
+	[BoisMember(1)]
+	public int Id { get; set; }
+	[BoisMember(3)]
+	public decimal? Discount { get; set; }
+	[BoisMember(5)]
+	public List<VrOrderLine> Lines { get; set; }
+	[BoisMember(false)]
+	public string DisplayText { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrOrderLine
 {
-	[BoisMember(1)] public string Sku { get; set; }
-	[BoisMember(2)] public int Quantity { get; set; }
+	[BoisMember(1)]
+	public string Sku { get; set; }
+	[BoisMember(2)]
+	public int Quantity { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrAddress
 {
-	[BoisMember(1)] public string City { get; set; }
-	[BoisMember(2)] public string Street { get; set; }
+	[BoisMember(1)]
+	public string City { get; set; }
+	[BoisMember(2)]
+	public string Street { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrCustomerV1
 {
-	[BoisMember(1)] public int Id { get; set; }
-	[BoisMember(2)] public string Name { get; set; }
-	[BoisMember(3)] public VrAddress Address { get; set; }
+	[BoisMember(1)]
+	public int Id { get; set; }
+	[BoisMember(2)]
+	public string Name { get; set; }
+	[BoisMember(3)]
+	public VrAddress Address { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrCustomerV2
 {
-	[BoisMember(1)] public int Id { get; set; }
-	[BoisMember(2)] public string Name { get; set; }
-	[BoisMember(3)] public VrAddress Address { get; set; }
-	[BoisMember(4)] public string Email { get; set; } = "ctor-email";
-	[BoisMember(5)] public List<string> Tags { get; set; } = ["ctor-tag"];
+	[BoisMember(1)]
+	public int Id { get; set; }
+	[BoisMember(2)]
+	public string Name { get; set; }
+	[BoisMember(3)]
+	public VrAddress Address { get; set; }
+	[BoisMember(4)]
+	public string Email { get; set; } = "ctor-email";
+	[BoisMember(5)]
+	public List<string> Tags { get; set; } = ["ctor-tag"];
 }
 
 /// <summary>V2 with Name, Address and Tags removed. Tags was the last slot, so slot 5 is not written.</summary>
@@ -65,8 +81,10 @@ public class VrCustomerV2
 [BoisReserved(5, typeof(List<string>))]
 public class VrCustomerV3
 {
-	[BoisMember(1)] public int Id { get; set; }
-	[BoisMember(4)] public string Email { get; set; } = "ctor-email";
+	[BoisMember(1)]
+	public int Id { get; set; }
+	[BoisMember(4)]
+	public string Email { get; set; } = "ctor-email";
 }
 
 /// <summary>The same members as <see cref="VrCustomerV1"/> in the same order, before it became versioned.</summary>
@@ -86,30 +104,39 @@ public class VrLegacyAddress
 [BoisContract(Versioned = true)]
 public class VrItemV1
 {
-	[BoisMember(1)] public int Value { get; set; }
+	[BoisMember(1)]
+	public int Value { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrItemV2
 {
-	[BoisMember(1)] public int Value { get; set; }
-	[BoisMember(2)] public string Note { get; set; } = "ctor-note";
+	[BoisMember(1)]
+	public int Value { get; set; }
+	[BoisMember(2)]
+	public string Note { get; set; } = "ctor-note";
 }
 
 [BoisContract(Versioned = true)]
 public class VrBagV1
 {
-	[BoisMember(1)] public List<VrItemV1> Items { get; set; }
-	[BoisMember(2)] public Dictionary<string, VrItemV1> ByName { get; set; }
-	[BoisMember(3)] public VrItemV1[] Array { get; set; }
+	[BoisMember(1)]
+	public List<VrItemV1> Items { get; set; }
+	[BoisMember(2)]
+	public Dictionary<string, VrItemV1> ByName { get; set; }
+	[BoisMember(3)]
+	public VrItemV1[] Array { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrBagV2
 {
-	[BoisMember(1)] public List<VrItemV2> Items { get; set; }
-	[BoisMember(2)] public Dictionary<string, VrItemV2> ByName { get; set; }
-	[BoisMember(3)] public VrItemV2[] Array { get; set; }
+	[BoisMember(1)]
+	public List<VrItemV2> Items { get; set; }
+	[BoisMember(2)]
+	public Dictionary<string, VrItemV2> ByName { get; set; }
+	[BoisMember(3)]
+	public VrItemV2[] Array { get; set; }
 }
 
 public class VrLegacyItem
@@ -133,43 +160,55 @@ public class VrNormalHolder
 [BoisContract(Versioned = true)]
 public class VrBig
 {
-	[BoisMember(1)] public string Text { get; set; }
-	[BoisMember(2)] public List<VrBig> Children { get; set; }
-	[BoisMember(3)] public VrBig Next { get; set; }
+	[BoisMember(1)]
+	public string Text { get; set; }
+	[BoisMember(2)]
+	public List<VrBig> Children { get; set; }
+	[BoisMember(3)]
+	public VrBig Next { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public struct VrPoint
 {
-	[BoisMember(1)] public int X;
-	[BoisMember(2)] public int Y;
+	[BoisMember(1)]
+	public int X;
+	[BoisMember(2)]
+	public int Y;
 }
 
 [BoisContract(Versioned = true)]
 public class VrShape
 {
-	[BoisMember(1)] public VrPoint Center { get; set; }
-	[BoisMember(2)] public VrPoint? Corner { get; set; }
-	[BoisMember(3)] public List<VrPoint> Points { get; set; }
+	[BoisMember(1)]
+	public VrPoint Center { get; set; }
+	[BoisMember(2)]
+	public VrPoint? Corner { get; set; }
+	[BoisMember(3)]
+	public List<VrPoint> Points { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrBase
 {
-	[BoisMember(1)] public int BaseId { get; set; }
+	[BoisMember(1)]
+	public int BaseId { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrDerived : VrBase
 {
-	[BoisMember(2)] public string Name { get; set; }
+	[BoisMember(1)]
+	public string Name { get; set; }
 }
 
 [BoisContract(Versioned = true)]
 public class VrTwoInts
 {
-	[BoisMember(1)] public int A { get; set; }
-	[BoisMember(2)] public int B { get; set; }
+	[BoisMember(1)]
+	public int A { get; set; }
+	[BoisMember(2)]
+	public int B { get; set; }
 }
 
 public enum VrSmallEnum : byte { None, One, Two }
@@ -192,40 +231,74 @@ public class VrPlainClass
 [BoisContract(Versioned = true)]
 public class VrAllTypesV1
 {
-	[BoisMember(1)] public int Int { get; set; }
-	[BoisMember(2)] public long? NullableLong { get; set; }
-	[BoisMember(3)] public string String { get; set; }
-	[BoisMember(4)] public byte[] Bytes { get; set; }
-	[BoisMember(5)] public decimal Decimal { get; set; }
-	[BoisMember(6)] public double? NullableDouble { get; set; }
-	[BoisMember(7)] public float Float { get; set; }
-	[BoisMember(8)] public bool Bool { get; set; }
-	[BoisMember(9)] public char Char { get; set; }
-	[BoisMember(10)] public Guid Guid { get; set; }
-	[BoisMember(11)] public Guid? NullableGuid { get; set; }
-	[BoisMember(12)] public DateTime DateTime { get; set; }
-	[BoisMember(13)] public DateTimeOffset? NullableDateTimeOffset { get; set; }
-	[BoisMember(14)] public TimeSpan TimeSpan { get; set; }
-	[BoisMember(15)] public VrSmallEnum SmallEnum { get; set; }
-	[BoisMember(16)] public VrIntEnum? NullableIntEnum { get; set; }
-	[BoisMember(17)] public List<int> IntList { get; set; }
-	[BoisMember(18)] public List<string> StringList { get; set; }
-	[BoisMember(19)] public int[] IntArray { get; set; }
-	[BoisMember(20)] public Dictionary<string, int> Dictionary { get; set; }
-	[BoisMember(21)] public VrItemV2 Versioned { get; set; }
-	[BoisMember(22)] public VrPoint VersionedStruct { get; set; }
-	[BoisMember(23)] public VrPlainStruct PlainStruct { get; set; }
-	[BoisMember(24)] public VrPlainClass PlainClass { get; set; }
-	[BoisMember(25)] public List<VrPlainClass> PlainClassList { get; set; }
-	[BoisMember(26)] public Uri Uri { get; set; }
-	[BoisMember(27)] public DateOnly DateOnly { get; set; }
-	[BoisMember(28)] public short Short { get; set; }
-	[BoisMember(29)] public ulong ULong { get; set; }
-	[BoisMember(30)] public sbyte SByte { get; set; }
-	[BoisMember(31)] public byte Byte { get; set; }
-	[BoisMember(32)] public List<bool> BoolList { get; set; }
-	[BoisMember(33)] public VrPoint? NullableVersionedStruct { get; set; }
-	[BoisMember(34)] public int Tail { get; set; }
+	[BoisMember(1)]
+	public int Int { get; set; }
+	[BoisMember(2)]
+	public long? NullableLong { get; set; }
+	[BoisMember(3)]
+	public string String { get; set; }
+	[BoisMember(4)]
+	public byte[] Bytes { get; set; }
+	[BoisMember(5)]
+	public decimal Decimal { get; set; }
+	[BoisMember(6)]
+	public double? NullableDouble { get; set; }
+	[BoisMember(7)]
+	public float Float { get; set; }
+	[BoisMember(8)]
+	public bool Bool { get; set; }
+	[BoisMember(9)]
+	public char Char { get; set; }
+	[BoisMember(10)]
+	public Guid Guid { get; set; }
+	[BoisMember(11)]
+	public Guid? NullableGuid { get; set; }
+	[BoisMember(12)]
+	public DateTime DateTime { get; set; }
+	[BoisMember(13)]
+	public DateTimeOffset? NullableDateTimeOffset { get; set; }
+	[BoisMember(14)]
+	public TimeSpan TimeSpan { get; set; }
+	[BoisMember(15)]
+	public VrSmallEnum SmallEnum { get; set; }
+	[BoisMember(16)]
+	public VrIntEnum? NullableIntEnum { get; set; }
+	[BoisMember(17)]
+	public List<int> IntList { get; set; }
+	[BoisMember(18)]
+	public List<string> StringList { get; set; }
+	[BoisMember(19)]
+	public int[] IntArray { get; set; }
+	[BoisMember(20)]
+	public Dictionary<string, int> Dictionary { get; set; }
+	[BoisMember(21)]
+	public VrItemV2 Versioned { get; set; }
+	[BoisMember(22)]
+	public VrPoint VersionedStruct { get; set; }
+	[BoisMember(23)]
+	public VrPlainStruct PlainStruct { get; set; }
+	[BoisMember(24)]
+	public VrPlainClass PlainClass { get; set; }
+	[BoisMember(25)]
+	public List<VrPlainClass> PlainClassList { get; set; }
+	[BoisMember(26)]
+	public Uri Uri { get; set; }
+	[BoisMember(27)]
+	public DateOnly DateOnly { get; set; }
+	[BoisMember(28)]
+	public short Short { get; set; }
+	[BoisMember(29)]
+	public ulong ULong { get; set; }
+	[BoisMember(30)]
+	public sbyte SByte { get; set; }
+	[BoisMember(31)]
+	public byte Byte { get; set; }
+	[BoisMember(32)]
+	public List<bool> BoolList { get; set; }
+	[BoisMember(33)]
+	public VrPoint? NullableVersionedStruct { get; set; }
+	[BoisMember(34)]
+	public int Tail { get; set; }
 }
 
 /// <summary><see cref="VrAllTypesV1"/> with every member but the tail removed.</summary>
@@ -265,7 +338,8 @@ public class VrAllTypesV1
 [BoisReserved(33, typeof(VrPoint?))]
 public class VrAllTypesV2
 {
-	[BoisMember(34)] public int Tail { get; set; }
+	[BoisMember(34)]
+	public int Tail { get; set; }
 }
 
 #endregion
@@ -545,12 +619,13 @@ public class Test_VersionedRuntime
 	{
 		var value = new VrDerived { BaseId = 11, Name = "derived" };
 		var data = Write(value);
+
+		// size 10, the VrBase block (size 1, BaseId = 11), then Name in VrDerived's own slot 1
+		Assert.Equal("CA" + "C116" + "8764657269766564", Hex(data));
+
 		var read = Read<VrDerived>(data);
 		Assert.Equal(11, read.BaseId);
 		Assert.Equal("derived", read.Name);
-
-		// the base class reads the first slot and skips the rest
-		Assert.Equal(11, Read<VrBase>(data).BaseId);
 	}
 
 	[Fact]
@@ -616,7 +691,8 @@ public class Test_VersionedRuntime
 	{
 		var data = Write(new VrCustomerV3 { Id = 5, Email = "x" });
 
-		// slot 5 was the last member, so it is not written
+		// slot 5 was the last member, so it is not written: size 5, Id = 5, null for slots 2 and 3, Email = "x"
+		Assert.Equal("C50A40408178", Hex(data));
 		var read = Read<VrCustomerV2>(data);
 		Assert.Equal(5, read.Id);
 		Assert.Null(read.Name);
@@ -932,8 +1008,315 @@ public class Test_VersionedRuntime
 		Assert.Contains("StreamBufferWriter", ex.Message);
 	}
 
+	/// <summary>A caller's reader that can't tell its position or the data left.</summary>
+	private sealed class NoPositionReader(byte[] data) : IBufferReader
+	{
+		private readonly BinaryBufferReader _inner = new(data);
+
+		public int Offset => _inner.Offset;
+		public int Length => _inner.Length;
+		public int Position => throw new NotSupportedException("No position.");
+		public int Remaining => throw new NotSupportedException("No position.");
+		public bool ReadBoolean() => _inner.ReadBoolean();
+		public byte ReadByte() => _inner.ReadByte();
+		public byte[] ReadBytes(int count) => _inner.ReadBytes(count);
+		public int Read(byte[] buffer, int offset, int count) => _inner.Read(buffer, offset, count);
+		public ReadOnlySpan<byte> ReadSpan(int count) => _inner.ReadSpan(count);
+		public ReadOnlyMemory<byte> ReadMemory(int count) => _inner.ReadMemory(count);
+		public decimal ReadDecimal() => _inner.ReadDecimal();
+		public double ReadDouble() => _inner.ReadDouble();
+		public short ReadInt16() => _inner.ReadInt16();
+		public int ReadInt32() => _inner.ReadInt32();
+		public long ReadInt64() => _inner.ReadInt64();
+		public sbyte ReadSByte() => _inner.ReadSByte();
+		public float ReadSingle() => _inner.ReadSingle();
+		public ushort ReadUInt16() => _inner.ReadUInt16();
+		public uint ReadUInt32() => _inner.ReadUInt32();
+		public ulong ReadUInt64() => _inner.ReadUInt64();
+	}
+
+	[Fact]
+	public void StreamBufferReaderIsRejected()
+	{
+		var data = Write(new VrOrder { Id = 7 });
+		var reader = new Salar.BinaryBuffers.Compatibility.StreamBufferReader(new MemoryStream(data));
+		var ex = Assert.Throws<NotSupportedException>(() => Bois.Deserialize<VrOrder, Salar.BinaryBuffers.Compatibility.StreamBufferReader>(ref reader));
+		Assert.Contains("VrOrder", ex.Message);
+		Assert.Contains("position", ex.Message);
+	}
+
+	[Fact]
+	public void ReaderWithoutAPositionIsRejected()
+	{
+		var reader = new NoPositionReader(Write(new VrOrder { Id = 7 }));
+		var ex = Assert.Throws<NotSupportedException>(() => Bois.Deserialize<VrOrder, NoPositionReader>(ref reader));
+		Assert.Contains("VrOrder", ex.Message);
+		Assert.Contains("position", ex.Message);
+	}
+
+	#endregion
+
+	#region What versioning can't cover
+
+	[Fact]
+	public void CantCover_AddingMembersWhileTheNonVersionedClassStillRuns()
+	{
+		// the item became versioned and got Note in the same release. The old app's item isn't versioned, so it
+		// ignores the size and can't skip Note: the second item starts at Note's bytes
+		var data = Write(new List<VrItemV2> { new() { Value = 1, Note = "a" }, new() { Value = 2, Note = "b" } });
+		Assert.Equal("82C3028161C3048162", Hex(data));
+
+		var read = Bois.Deserialize<List<VrLegacyItem>>(data, 0, data.Length);
+		Assert.Equal(1, read[0].Value);
+		// Note's length byte 0x81 is read as a member count of 1, then its 'a' (0x61) as the value. No error
+		Assert.Equal(-49, read[1].Value);
+	}
+
+	[Fact]
+	public void CantCover_SlotOrderDifferentFromTodaysMemberOrder()
+	{
+		// today's order is First, Last, but the slots say Last, First, so today's data is read into the wrong members
+		var data = Write(new VrLegacyPerson { First = "Ann", Last = "Lee" });
+		var read = Bois.Deserialize<VrPersonMisnumbered>(data, 0, data.Length);
+
+		Assert.Equal("Lee", read.First);
+		Assert.Equal("Ann", read.Last);
+	}
+
+	[Fact]
+	public void CantCover_MakingAStructVersioned()
+	{
+		// a struct has no prefix today, and a versioned one has a size
+		var plain = Write(new VrPlainStruct { A = 1, B = 2 });
+		var versioned = Write(new VrPoint { X = 1, Y = 2 });
+		Assert.Equal("0204", Hex(plain));
+		Assert.Equal("C20204", Hex(versioned));
+
+		// the versioned struct reads A's value as its prefix
+		var ex = Assert.Throws<InvalidDataException>(() => Bois.Deserialize<VrPoint>(plain, 0, plain.Length));
+		Assert.Contains("VrPoint", ex.Message);
+
+		// the old struct reads the size as A, and doesn't notice
+		var old = Bois.Deserialize<VrPlainStruct>(versioned, 0, versioned.Length);
+		Assert.Equal(161, old.A);
+		Assert.Equal(2, old.B);
+	}
+
+	[Fact]
+	public void CantCover_ChangingAMembersType()
+	{
+		// A was an int and is now a string: the int's byte 0x0A is read as a string length of 10
+		var data = Write(new VrTwoInts { A = 5, B = 6 });
+		Assert.Throws<EndOfStreamException>(() => Bois.Deserialize<VrTwoIntsChangedType>(data, 0, data.Length));
+
+		// the old app reads the string's bytes as two ints, and doesn't notice
+		var newer = Write(new VrTwoIntsChangedType { A = "hello", B = 6 });
+		var read = Bois.Deserialize<VrTwoInts>(newer, 0, newer.Length);
+		Assert.Equal(-6659, read.A);
+		Assert.Equal(-51, read.B);
+	}
+
+	[Fact]
+	public void CantCover_SlotNumbersOnASharedBaseClass()
+	{
+		// the base was made versioned for a versioned child. In a normal child, its slot number is an ordering hint,
+		// so it moves Code in that child
+		Assert.Contains("1: Name string", BoisContractInfo.Describe(typeof(VrSlottedChild)));
+		Assert.Contains("3: Code string", BoisContractInfo.Describe(typeof(VrPlainChildBefore)));
+		Assert.Contains("2: Code string", BoisContractInfo.Describe(typeof(VrPlainChild)));
+
+		var before = Write(new VrPlainChildBefore { Code = "code", Name = "name", Note = "note" });
+		var after = Write(new VrPlainChild { Code = "code", Name = "name", Note = "note" });
+		Assert.NotEqual(Hex(before), Hex(after));
+
+		// data written before the change is read into the wrong members
+		var read = Bois.Deserialize<VrPlainChild>(before, 0, before.Length);
+		Assert.Equal("name", read.Name);
+		Assert.Equal("note", read.Code);
+		Assert.Equal("code", read.Note);
+	}
+
+	[Fact]
+	public void GrowingAVersionedBaseThatIsAlsoUsedOnItsOwn()
+	{
+		// the base adds Tag at its own next slot. Each class has its own slots, so there is no gap
+		Assert.Equal("VrGrownBase (versioned)\n1: Id int\n2: Tag string", BoisContractInfo.Describe(typeof(VrGrownBase)));
+
+		// the base on its own: old data in the new app, and new data in the old app
+		var oldBase = Read<VrGrownBase>(Write(new VrGrownBaseV1 { Id = 1 }));
+		Assert.Equal(1, oldBase.Id);
+		Assert.Equal("ctor-tag", oldBase.Tag);
+		Assert.Equal(2, Read<VrGrownBaseV1>(Write(new VrGrownBase { Id = 2, Tag = "tag" })).Id);
+
+		// the child: old data in the new app, and new data in the old app
+		var oldChild = Read<VrGrownChild>(Write(new VrGrownChildV1 { Id = 3, Name = "name" }));
+		Assert.Equal(3, oldChild.Id);
+		Assert.Equal("name", oldChild.Name);
+		Assert.Equal("ctor-tag", oldChild.Tag);
+
+		var newChild = Read<VrGrownChildV1>(Write(new VrGrownChild { Id = 4, Name = "name", Tag = "tag" }));
+		Assert.Equal(4, newChild.Id);
+		Assert.Equal("name", newChild.Name);
+
+		var same = Read<VrGrownChild>(Write(new VrGrownChild { Id = 5, Name = "name", Tag = "tag" }));
+		Assert.Equal(5, same.Id);
+		Assert.Equal("name", same.Name);
+		Assert.Equal("tag", same.Tag);
+	}
+
+	[Fact]
+	public void CantCover_TheNonVersionedClassReadingAVersionedBaseBlock()
+	{
+		// the old app reads the base block's size byte as the first member. It throws or reads wrong values
+		var data = Write(new VrDerived { BaseId = 11, Name = "derived" });
+		var ex = Record.Exception(() =>
+		{
+			var read = Bois.Deserialize<VrLegacyDerived>(data, 0, data.Length);
+			Assert.False(read.Name == "derived" && read.BaseId == 11);
+		});
+		Assert.True(ex is not Xunit.Sdk.XunitException, ex?.Message);
+
+		// data written before the switch is still read, derived members first
+		var legacy = Write(new VrLegacyDerived { BaseId = 11, Name = "derived" });
+		Assert.Equal("82" + "8764657269766564" + "16", Hex(legacy));
+		var read = Read<VrDerived>(legacy);
+		Assert.Equal(11, read.BaseId);
+		Assert.Equal("derived", read.Name);
+	}
+
+	[Fact]
+	public void CantCover_AddingAClassToTheChain()
+	{
+		// a new versioned class between the two adds a block, and old data puts the base block where it is expected
+		var data = Write(new VrDerived { BaseId = 11, Name = "derived" });
+		Assert.Throws<InvalidDataException>(() => Bois.Deserialize<VrDerivedWithMiddle>(data, 0, data.Length));
+	}
+
 	#endregion
 }
+
+#region Types for what versioning can't cover
+
+/// <summary>Today's member order is First, Last.</summary>
+public class VrLegacyPerson
+{
+	public string First { get; set; }
+	public string Last { get; set; }
+}
+
+/// <summary><see cref="VrLegacyPerson"/> made versioned, with its slots in a different order than today's members.</summary>
+[BoisContract(Versioned = true)]
+public class VrPersonMisnumbered
+{
+	[BoisMember(2)]
+	public string First { get; set; }
+	[BoisMember(1)]
+	public string Last { get; set; }
+}
+
+/// <summary><see cref="VrTwoInts"/> with A changed from int to string.</summary>
+[BoisContract(Versioned = true)]
+public class VrTwoIntsChangedType
+{
+	[BoisMember(1)]
+	public string A { get; set; }
+	[BoisMember(2)]
+	public int B { get; set; }
+}
+
+public class VrSharedBaseBefore
+{
+	public string Code { get; set; }
+}
+
+public class VrPlainChildBefore : VrSharedBaseBefore
+{
+	public string Name { get; set; }
+	public string Note { get; set; }
+}
+
+/// <summary><see cref="VrSharedBaseBefore"/> after it was made versioned for <see cref="VrSlottedChild"/>.</summary>
+[BoisContract(Versioned = true)]
+public class VrSharedBase
+{
+	[BoisMember(1)]
+	public string Code { get; set; }
+}
+
+[BoisContract(Versioned = true)]
+public class VrSlottedChild : VrSharedBase
+{
+	[BoisMember(1)]
+	public string Name { get; set; }
+}
+
+/// <summary>The same as <see cref="VrPlainChildBefore"/>, and not versioned, but its base now has a slot number.</summary>
+public class VrPlainChild : VrSharedBase
+{
+	public string Name { get; set; }
+	public string Note { get; set; }
+}
+
+/// <summary>The base before it got <see cref="VrGrownBase.Tag"/>.</summary>
+[BoisContract(Versioned = true)]
+public class VrGrownBaseV1
+{
+	[BoisMember(1)]
+	public int Id { get; set; }
+}
+
+[BoisContract(Versioned = true)]
+public class VrGrownChildV1 : VrGrownBaseV1
+{
+	[BoisMember(1)]
+	public string Name { get; set; }
+}
+
+/// <summary>Got <see cref="Tag"/> at its own next slot, after <see cref="VrGrownChild"/> used its own slot 1.</summary>
+[BoisContract(Versioned = true)]
+public class VrGrownBase
+{
+	[BoisMember(1)]
+	public int Id { get; set; }
+
+	[BoisMember(2)]
+	public string Tag { get; set; } = "ctor-tag";
+}
+
+[BoisContract(Versioned = true)]
+public class VrGrownChild : VrGrownBase
+{
+	[BoisMember(1)]
+	public string Name { get; set; }
+}
+
+/// <summary><see cref="VrDerived"/> before its classes became versioned.</summary>
+public class VrLegacyBase
+{
+	public int BaseId { get; set; }
+}
+
+public class VrLegacyDerived : VrLegacyBase
+{
+	public string Name { get; set; }
+}
+
+/// <summary>A versioned class added between <see cref="VrBase"/> and the derived class.</summary>
+[BoisContract(Versioned = true)]
+public class VrMiddle : VrBase
+{
+	[BoisMember(1)]
+	public int Middle { get; set; }
+}
+
+[BoisContract(Versioned = true)]
+public class VrDerivedWithMiddle : VrMiddle
+{
+	[BoisMember(1)]
+	public string Name { get; set; }
+}
+
+#endregion
 
 public class VrAllTypesLegacyPrefix
 {

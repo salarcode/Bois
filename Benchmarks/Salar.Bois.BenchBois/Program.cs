@@ -36,6 +36,8 @@ internal static class Program
 				typeof(BoisArrayBenchmark<Test2_ObjectsVersioned>),
 				typeof(BoisArrayBenchmark<Test3_Chain>),
 				typeof(BoisArrayBenchmark<Test3_ChainVersioned>),
+				typeof(BoisNonGenericBenchmark<Test2_Objects>),
+				typeof(BoisNonGenericBenchmark<Test2_ObjectsVersioned>),
 #if NET9_0_OR_GREATER
 				typeof(BoisSpanBufferBenchmark<Test1_Arrays_Small>),
 				typeof(BoisSpanBufferBenchmark<Test1_Arrays_Big>),
@@ -50,6 +52,7 @@ internal static class Program
 				typeof(BoisCodeGenBenchmark_ObjectsVersioned),
 				typeof(BoisCodeGenArrayBenchmark_Objects),
 				typeof(BoisCodeGenArrayBenchmark_ObjectsVersioned),
+				typeof(BoisDeepChainBenchmark),
 			])
 			.Run(args, config);
 	}

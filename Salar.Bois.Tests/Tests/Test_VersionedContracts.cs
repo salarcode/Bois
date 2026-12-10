@@ -16,10 +16,14 @@ namespace Salar.Bois.NetFx.Tests.Tests;
 [BoisReserved(4, typeof(BoisSkip.Contract))]
 public class VersionedOrder
 {
-    [BoisMember(1)] public int Id { get; set; }
-    [BoisMember(3)] public decimal? Discount { get; set; }
-    [BoisMember(5)] public List<VersionedOrderLine>? Lines { get; set; }
-    [BoisMember(false)] public string? DisplayText { get; set; }
+    [BoisMember(1)]
+    public int Id { get; set; }
+    [BoisMember(3)]
+    public decimal? Discount { get; set; }
+    [BoisMember(5)]
+    public List<VersionedOrderLine>? Lines { get; set; }
+    [BoisMember(false)]
+    public string? DisplayText { get; set; }
     public int LineCount => Lines?.Count ?? 0;
 }
 
@@ -30,6 +34,7 @@ public class VersionedOrderLine
     public string? Name { get; set; }
 }
 
+[BoisContract(Versioned = true)]
 [BoisReserved(2, typeof(Guid?))]
 public class VersionedBase
 {
@@ -40,10 +45,15 @@ public class VersionedBase
 [BoisContract(Versioned = true)]
 public class VersionedDerived : VersionedBase
 {
-    [BoisMember(3)]
+    [BoisMember(1)]
     public int DerivedValue;
-    [BoisMember(4)]
+    [BoisMember(2)]
     public Dictionary<string, int[]>? Values { get; set; }
+}
+
+public class PlainOnVersionedBase : VersionedBase
+{
+    public string? Own { get; set; }
 }
 
 [BoisContract(Versioned = true)]
@@ -73,11 +83,20 @@ public class Test_VersionedContracts
     {
         Assert.Equal(
             "VersionedDerived (versioned)\n" +
+            "VersionedBase:\n" +
             "1: BaseValue int\n" +
             "2: reserved Guid?\n" +
-            "3: DerivedValue int\n" +
-            "4: Values Dictionary<string, int[]>",
+            "VersionedDerived:\n" +
+            "1: DerivedValue int\n" +
+            "2: Values Dictionary<string, int[]>",
             BoisContractInfo.Describe(typeof(VersionedDerived)));
+
+        // a versioned base on its own keeps the plain list
+        Assert.Equal("VersionedBase (versioned)\n1: BaseValue int\n2: reserved Guid?", BoisContractInfo.Describe(typeof(VersionedBase)));
+
+        // a class that is not versioned, with a versioned base, keeps today's member order: its own members first
+        Assert.Equal("PlainOnVersionedBase (not versioned)\n1: Own string\n2: BaseValue int",
+            BoisContractInfo.Describe(typeof(PlainOnVersionedBase)));
 
         Assert.Equal("VersionedStruct (versioned)\n1: X int", BoisContractInfo.Describe(typeof(VersionedStruct)));
     }
@@ -109,17 +128,22 @@ public class Test_VersionedContracts
 		[BoisContract(Versioned = true)]
 		public class Gap
 		{
-			[BoisMember(1)] public int A { get; set; }
-			[BoisMember(3)] public int C { get; set; }
+			[BoisMember(1)]
+			public int A { get; set; }
+			[BoisMember(3)]
+			public int C { get; set; }
 		}
 
 		[BoisContract(Versioned = true)]
 		[BoisReserved(2, typeof(int))]
 		public class DuplicateSlots
 		{
-			[BoisMember(1)] public int A { get; set; }
-			[BoisMember(1)] public int B { get; set; }
-			[BoisMember(2)] public int C { get; set; }
+			[BoisMember(1)]
+			public int A { get; set; }
+			[BoisMember(1)]
+			public int B { get; set; }
+			[BoisMember(2)]
+			public int C { get; set; }
 		}
 
 		[BoisContract(Versioned = true)]
@@ -127,17 +151,22 @@ public class Test_VersionedContracts
 		[BoisReserved(1, typeof(string))]
 		public class DuplicateReservations
 		{
-			[BoisMember(2)] public int A { get; set; }
+			[BoisMember(2)]
+			public int A { get; set; }
 		}
 
 		[BoisContract(Versioned = true)]
 		public class MissingSlots
 		{
 			public int NoAttribute { get; set; }
-			[BoisMember] public int NoIndex { get; set; }
-			[BoisMember(0)] public int Zero { get; set; }
-			[BoisMember(1)] public int A { get; set; }
-			[BoisMember(false)] public int Excluded { get; set; }
+			[BoisMember]
+			public int NoIndex { get; set; }
+			[BoisMember(0)]
+			public int Zero { get; set; }
+			[BoisMember(1)]
+			public int A { get; set; }
+			[BoisMember(false)]
+			public int Excluded { get; set; }
 			public int Computed => 1;
 		}
 
@@ -149,7 +178,26 @@ public class Test_VersionedContracts
 		[BoisContract(Versioned = true)]
 		public class UnmarkedBaseChild : UnmarkedBase
 		{
-			[BoisMember(1)] public int A { get; set; }
+			[BoisMember(1)]
+			public int A { get; set; }
+		}
+
+		[BoisContract(Versioned = true)]
+		public class GapBase
+		{
+			[BoisMember(1)]
+			public int A { get; set; }
+			[BoisMember(3)]
+			public int C { get; set; }
+		}
+
+		[BoisContract(Versioned = true)]
+		public class GapBaseChild : GapBase
+		{
+			[BoisMember(1)]
+			public int D { get; set; }
+			[BoisMember(1)]
+			public int E { get; set; }
 		}
 
 		[BoisContract(Versioned = true)]
@@ -158,7 +206,8 @@ public class Test_VersionedContracts
 		[BoisReserved(0, typeof(int))]
 		public class BadReservations
 		{
-			[BoisMember(1)] public int A { get; set; }
+			[BoisMember(1)]
+			public int A { get; set; }
 		}
 
 		[BoisReserved(1, typeof(int))]
@@ -170,10 +219,14 @@ public class Test_VersionedContracts
 		[BoisContract(Versioned = true)]
 		public class NotWritable
 		{
-			[BoisMember(1)] public int PrivateSet { get; private set; }
-			[BoisMember(2)] public readonly int ReadOnlyField;
-			[BoisMember(3)] public int InitOnly { get; init; }
-			[BoisMember(4)] public int Getter => 1;
+			[BoisMember(1)]
+			public int PrivateSet { get; private set; }
+			[BoisMember(2)]
+			public readonly int ReadOnlyField;
+			[BoisMember(3)]
+			public int InitOnly { get; init; }
+			[BoisMember(4)]
+			public int Getter => 1;
 		}
 
 		[BoisContract(Versioned = true)]
@@ -185,7 +238,7 @@ public class Test_VersionedContracts
 
     private static readonly string[] InvalidTypeNames =
     [
-        "Gap", "DuplicateSlots", "DuplicateReservations", "MissingSlots", "UnmarkedBaseChild",
+        "Gap", "DuplicateSlots", "DuplicateReservations", "MissingSlots", "UnmarkedBaseChild", "GapBaseChild",
         "BadReservations", "ReservedNotVersioned", "NotWritable", "NoMembers",
     ];
 
@@ -212,7 +265,13 @@ public class Test_VersionedContracts
         ],
         ["UnmarkedBaseChild"] =
         [
-            "Member 'BaseValue' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+            "Base class 'UnmarkedBase' is not versioned but has serialized members: BaseValue. " +
+            "Add [BoisContract(Versioned = true)] to it, or exclude the members with [BoisMember(false)].",
+        ],
+        ["GapBaseChild"] =
+        [
+            "In 'GapBase': Slot 2 is missing. If a member was removed, add [BoisReserved(2, typeof(<removed member's type>))].",
+            "In 'GapBaseChild': Slot 1 is used by both member 'D' and member 'E'. Each slot can be used once.",
         ],
         ["BadReservations"] =
         [
@@ -293,17 +352,22 @@ public class Test_VersionedContracts
 			[BoisReserved(4, typeof(BoisSkip.Contract))]
 			public class Order
 			{
-				[BoisMember(1)] public int Id { get; set; }
-				[BoisMember(3)] public decimal? Discount { get; set; }
-				[BoisMember(5)] public List<Line>? Lines { get; set; }
-				[BoisMember(false)] public string? DisplayText { get; set; }
+				[BoisMember(1)]
+				public int Id { get; set; }
+				[BoisMember(3)]
+				public decimal? Discount { get; set; }
+				[BoisMember(5)]
+				public List<Line>? Lines { get; set; }
+				[BoisMember(false)]
+				public string? DisplayText { get; set; }
 				public int LineCount => Lines?.Count ?? 0;
 			}
 
 			[BoisContract(Versioned = true)]
 			public class Line
 			{
-				[BoisMember(1)] public string? Name { get; set; }
+				[BoisMember(1)]
+				public string? Name { get; set; }
 			}
 			""";
         const string methods = """

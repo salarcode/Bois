@@ -68,13 +68,28 @@ namespace Salar.Bois.Serializers
 		/// <summary>When above zero, every value takes exactly this many bytes, so a list of them is jumped over at once.</summary>
 		internal int FixedSize;
 
+		/// <summary>
+		/// List items, or dictionary values, are a nullable struct that is not a basic type: the count is in
+		/// <see cref="NullableItemsFormat"/>, and tells whether item bytes follow.
+		/// </summary>
+		internal bool NullableItems;
+
+		/// <summary>
+		/// Dictionary keys are a nullable struct that is not a basic type: the count is read by
+		/// <see cref="NullableItemsFormat.ReadKeyedCount"/>, and every key and value follows.
+		/// </summary>
+		internal bool NullableKeys;
+
 		/// <summary>List item, or dictionary key.</summary>
 		internal SkipNode Item;
 
 		/// <summary>Dictionary value, or the value after a has-value byte.</summary>
 		internal SkipNode Value;
 
-		/// <summary>Object members, or versioned slots in slot order. Null for <see cref="BoisSkip.Contract"/>.</summary>
+		/// <summary>
+		/// Object members, or versioned slots in the member order of data written before the type became versioned.
+		/// Null for <see cref="BoisSkip.Contract"/>.
+		/// </summary>
 		internal SkipNode[] Members;
 
 		/// <summary>Object: writes a member count prefix (classes). Versioned: may be null (classes).</summary>
@@ -188,16 +203,20 @@ namespace Salar.Bois.Serializers
 
 				case SkipKind.List:
 				{
-					var count = NumericSerializers.ReadVarUInt32Nullable(ref reader);
-					if (count == null)
-						return;
-					var itemCount = PrimitiveReader.CheckedCount(ref reader, count.Value);
 					var item = node.Item;
 					if (item.FixedSize > 0)
 					{
-						VersionedReader.Skip(ref reader, FixedLength(itemCount, item.FixedSize));
+						VersionedReader.SkipFixedItems(ref reader, item.FixedSize);
 						return;
 					}
+					var hasItems = true;
+					var count = node.NullableItems
+						? NullableItemsFormat.ReadCount(ref reader, out hasItems)
+						: NumericSerializers.ReadVarUInt32Nullable(ref reader);
+					// a list of nullable structs whose items are all null has no item bytes
+					if (count == null || !hasItems)
+						return;
+					var itemCount = PrimitiveReader.CheckedCount(ref reader, count.Value);
 					for (var i = 0; i < itemCount; i++)
 						SkipValue(ref reader, item, encoding);
 					return;
@@ -205,14 +224,21 @@ namespace Salar.Bois.Serializers
 
 				case SkipKind.Dictionary:
 				{
-					var count = NumericSerializers.ReadVarUInt32Nullable(ref reader);
+					var hasValues = true;
+					var count = node.NullableKeys
+						? NullableItemsFormat.ReadKeyedCount(ref reader)
+						: node.NullableItems
+							? NullableItemsFormat.ReadCount(ref reader, out hasValues)
+							: NumericSerializers.ReadVarUInt32Nullable(ref reader);
 					if (count == null)
 						return;
 					var itemCount = PrimitiveReader.CheckedCount(ref reader, count.Value);
 					for (var i = 0; i < itemCount; i++)
 					{
 						SkipValue(ref reader, node.Item, encoding);
-						SkipValue(ref reader, node.Value, encoding);
+						// a dictionary of nullable structs whose values are all null has only its keys
+						if (hasValues)
+							SkipValue(ref reader, node.Value, encoding);
 					}
 					return;
 				}
@@ -407,14 +433,6 @@ namespace Salar.Bois.Serializers
 			}
 		}
 
-		private static int FixedLength(int count, int size)
-		{
-			var length = (long)count * size;
-			if (length > int.MaxValue)
-				throw new InvalidDataException($"The declared item count {count} is too large.");
-			return (int)length;
-		}
-
 		#region Building
 
 		/// <param name="type">The type of the value to skip.</param>
@@ -455,14 +473,22 @@ namespace Salar.Bois.Serializers
 			{
 				case EnComplexKnownType.Collection:
 				case EnComplexKnownType.ISet:
+				{
+					var itemType = ItemType(ReflectionHelper.FindUnderlyingGenericElementType(type), type);
 					node.Kind = SkipKind.List;
-					node.Item = Build(ItemType(ReflectionHelper.FindUnderlyingGenericElementType(type), type), member: false);
+					node.NullableItems = EmitGenerator.IsNullableStructItem(itemType);
+					node.Item = Build(itemType, member: false);
 					return node;
+				}
 
 				case EnComplexKnownType.UnknownArray:
+				{
+					var itemType = ItemType(type.GetElementType(), type);
 					node.Kind = SkipKind.List;
-					node.Item = Build(ItemType(type.GetElementType(), type), member: false);
+					node.NullableItems = EmitGenerator.IsNullableStructItem(itemType);
+					node.Item = Build(itemType, member: false);
 					return node;
+				}
 
 				case EnComplexKnownType.Dictionary:
 				{
@@ -471,6 +497,8 @@ namespace Salar.Bois.Serializers
 					if (keyValue == null || keyValue.Length != 2)
 						throw new InvalidTypeException($"Can't skip '{node.TypeName}': only generic dictionaries are supported.");
 					node.Kind = SkipKind.Dictionary;
+					node.NullableKeys = EmitGenerator.IsNullableStructItem(keyValue[0]);
+					node.NullableItems = EmitGenerator.IsNullableStructItem(keyValue[1]);
 					node.Item = Build(keyValue[0], member: false);
 					node.Value = Build(keyValue[1], member: false);
 					return node;
@@ -500,10 +528,12 @@ namespace Salar.Bois.Serializers
 			}
 
 			node.IsClass = !type.IsValueType;
-			if (complex.VersionedSlots != null)
+			if (complex.VersionedLevel != null)
 			{
+				// versioned data is jumped over by its size, base class blocks included. These slots are only
+				// for data written before the type became versioned, in that data's member order.
 				node.Kind = SkipKind.Versioned;
-				var slots = complex.VersionedSlots;
+				var slots = complex.VersionedLevel.FlatSlots;
 				node.Members = new SkipNode[slots.Length];
 				for (var i = 0; i < slots.Length; i++)
 				{

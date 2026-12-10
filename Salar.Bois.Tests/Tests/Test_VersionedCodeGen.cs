@@ -103,6 +103,12 @@ public class Test_VersionedCodeGen
 	private static readonly Gen<VcShape> Shape = new(
 		Scenarios.WriteShape, Scenarios.WriteShape, Scenarios.WriteShape,
 		Scenarios.ReadShape, Scenarios.ReadShape, Scenarios.ReadShape);
+	private static readonly Gen<VcCornerV1> CornerV1 = new(
+		Scenarios.WriteCornerV1, Scenarios.WriteCornerV1, Scenarios.WriteCornerV1,
+		Scenarios.ReadCornerV1, Scenarios.ReadCornerV1, Scenarios.ReadCornerV1);
+	private static readonly Gen<VcCornerV2> CornerV2 = new(
+		Scenarios.WriteCornerV2, Scenarios.WriteCornerV2, Scenarios.WriteCornerV2,
+		Scenarios.ReadCornerV2, Scenarios.ReadCornerV2, Scenarios.ReadCornerV2);
 	private static readonly Gen<VcNode> Node = new(
 		Scenarios.WriteNode, Scenarios.WriteNode, Scenarios.WriteNode,
 		Scenarios.ReadNode, Scenarios.ReadNode, Scenarios.ReadNode);
@@ -118,6 +124,39 @@ public class Test_VersionedCodeGen
 	private static readonly Gen<VcDerived> Derived = new(
 		Scenarios.WriteDerived, Scenarios.WriteDerived, Scenarios.WriteDerived,
 		Scenarios.ReadDerived, Scenarios.ReadDerived, Scenarios.ReadDerived);
+	private static readonly Gen<VcLegacyDerived> LegacyDerived = new(
+		Scenarios.WriteLegacyDerived, Scenarios.WriteLegacyDerived, Scenarios.WriteLegacyDerived,
+		Scenarios.ReadLegacyDerived, Scenarios.ReadLegacyDerived, Scenarios.ReadLegacyDerived);
+	private static readonly Gen<VcLegacyDerivedHolder> LegacyDerivedHolder = new(
+		Scenarios.WriteLegacyDerivedHolder, Scenarios.WriteLegacyDerivedHolder, Scenarios.WriteLegacyDerivedHolder,
+		Scenarios.ReadLegacyDerivedHolder, Scenarios.ReadLegacyDerivedHolder, Scenarios.ReadLegacyDerivedHolder);
+	private static readonly Gen<VcDerivedHolder> DerivedHolder = new(
+		Scenarios.WriteDerivedHolder, Scenarios.WriteDerivedHolder, Scenarios.WriteDerivedHolder,
+		Scenarios.ReadDerivedHolder, Scenarios.ReadDerivedHolder, Scenarios.ReadDerivedHolder);
+	private static readonly Gen<VcDerivedHolderRemoved> DerivedHolderRemoved = new(
+		Scenarios.WriteDerivedHolderRemoved, Scenarios.WriteDerivedHolderRemoved, Scenarios.WriteDerivedHolderRemoved,
+		Scenarios.ReadDerivedHolderRemoved, Scenarios.ReadDerivedHolderRemoved, Scenarios.ReadDerivedHolderRemoved);
+	private static readonly Gen<VcChainC> ChainC = new(
+		Scenarios.WriteChainC, Scenarios.WriteChainC, Scenarios.WriteChainC,
+		Scenarios.ReadChainC, Scenarios.ReadChainC, Scenarios.ReadChainC);
+	private static readonly Gen<VcChainB> ChainB = new(
+		Scenarios.WriteChainB, Scenarios.WriteChainB, Scenarios.WriteChainB,
+		Scenarios.ReadChainB, Scenarios.ReadChainB, Scenarios.ReadChainB);
+	private static readonly Gen<VcOnEmptyBase> OnEmptyBase = new(
+		Scenarios.WriteOnEmptyBase, Scenarios.WriteOnEmptyBase, Scenarios.WriteOnEmptyBase,
+		Scenarios.ReadOnEmptyBase, Scenarios.ReadOnEmptyBase, Scenarios.ReadOnEmptyBase);
+	private static readonly Gen<VcOverride> Override = new(
+		Scenarios.WriteOverride, Scenarios.WriteOverride, Scenarios.WriteOverride,
+		Scenarios.ReadOverride, Scenarios.ReadOverride, Scenarios.ReadOverride);
+	private static readonly Gen<VcHideDerived> HideDerived = new(
+		Scenarios.WriteHideDerived, Scenarios.WriteHideDerived, Scenarios.WriteHideDerived,
+		Scenarios.ReadHideDerived, Scenarios.ReadHideDerived, Scenarios.ReadHideDerived);
+	private static readonly Gen<VcHideFieldDerived> HideFieldDerived = new(
+		Scenarios.WriteHideFieldDerived, Scenarios.WriteHideFieldDerived, Scenarios.WriteHideFieldDerived,
+		Scenarios.ReadHideFieldDerived, Scenarios.ReadHideFieldDerived, Scenarios.ReadHideFieldDerived);
+	private static readonly Gen<VcHideGenericDerived> HideGenericDerived = new(
+		Scenarios.WriteHideGenericDerived, Scenarios.WriteHideGenericDerived, Scenarios.WriteHideGenericDerived,
+		Scenarios.ReadHideGenericDerived, Scenarios.ReadHideGenericDerived, Scenarios.ReadHideGenericDerived);
 	private static readonly Gen<VcAllV1> AllV1 = new(
 		Scenarios.WriteAllV1, Scenarios.WriteAllV1, Scenarios.WriteAllV1,
 		Scenarios.ReadAllV1, Scenarios.ReadAllV1, Scenarios.ReadAllV1);
@@ -351,6 +390,64 @@ public class Test_VersionedCodeGen
 		AssertAllThrow<VcPoint, InvalidDataException>([0x40], Point, "VcPoint");
 	}
 
+	[Fact]
+	public void NullableVersionedStruct()
+	{
+		Check(new VcCornerV1 { Id = 1, Corner = new VcPoint { X = 3, Y = -4 }, Tail = 5 }, CornerV1);
+		Check(new VcCornerV1 { Id = 1, Tail = 5 }, CornerV1);
+
+		// removed: skipped by its reserved type, with and without a value, and written back as null
+		Check(new VcCornerV1 { Id = 1, Corner = new VcPoint { X = 3, Y = -4 }, Tail = 5 }, CornerV1, CornerV2, new VcCornerV2 { Id = 1, Tail = 5 });
+		Check(new VcCornerV1 { Id = 1, Tail = 5 }, CornerV1, CornerV2, new VcCornerV2 { Id = 1, Tail = 5 });
+		Check(new VcCornerV2 { Id = 1, Tail = 5 }, CornerV2, CornerV1, new VcCornerV1 { Id = 1, Tail = 5 });
+	}
+
+	[Fact]
+	public void ReservedNullableVersionedStruct()
+	{
+		// both serializers write the VcPoint? member, with and without a value, and every reader skips it by its reserved type
+		foreach (var corner in new VcPoint?[] { new VcPoint { X = 3, Y = -4 }, null })
+			Check(new VcCornerV1 { Id = 1, Corner = corner, Tail = 5 }, CornerV1, CornerV2, new VcCornerV2 { Id = 1, Tail = 5 });
+
+		// size 3, Id = 1, null for the reserved slot, Tail = 5. The runtime reads the null into the member
+		var data = Check(new VcCornerV2 { Id = 1, Tail = 5 }, CornerV2, "C302400A");
+		Assert.Equivalent(new VcCornerV1 { Id = 1, Tail = 5 }, Runtime.Deserialize<VcCornerV1>(data, 0, data.Length), strict: true);
+	}
+
+	[Fact]
+	public void LongChainOfBigObjects()
+	{
+		// every node is more than 63 bytes on its own, so each level has the long prefix and moves with its parent
+		const int depth = 1000;
+		var root = new VcNode { Text = new string('r', 70) };
+		var tail = root;
+		for (var i = 1; i < depth; i++)
+		{
+			tail.Next = new VcNode { Text = new string((char)('a' + i % 26), 70) };
+			tail = tail.Next;
+		}
+
+		var written = WriteAll(root, Node);
+		var bytes = written[0].Data;
+		foreach (var (name, data) in written)
+			Assert.True(bytes.SequenceEqual(data), $"{name} wrote different bytes than the {written[0].Name}.");
+		Assert.Equal(0x01, bytes[0]);
+
+		// Assert.Equivalent stops at a depth of 50, so compare the chain node by node
+		foreach (var (name, read) in Readers(Node))
+		{
+			var actual = read(bytes);
+			var count = 0;
+			for (var expected = root; expected != null; expected = expected.Next, actual = actual.Next, count++)
+			{
+				Assert.True(actual != null, $"The {name} reader stopped after {count} nodes.");
+				Assert.Equal(expected.Text, actual.Text);
+			}
+			Assert.Null(actual);
+			Assert.Equal(depth, count);
+		}
+	}
+
 	#endregion
 
 	#region Compatibility
@@ -390,9 +487,10 @@ public class Test_VersionedCodeGen
 	[Fact]
 	public void RemovedMembersReadAsNullOrDefault()
 	{
-		// the removed members have no value in the data, and the last one is not even written
+		// the removed members have no value in the data, and the last one is not even written:
+		// size 5, Id = 3, null for slots 2 and 3, Email = "e", and nothing for slot 5
 		Check(new VcCustomerV3 { Id = 3, Email = "e" }, CustomerV3, CustomerV2,
-			new VcCustomerV2 { Id = 3, Email = "e", Tags = ["ctor-tag"] });
+			new VcCustomerV2 { Id = 3, Email = "e", Tags = ["ctor-tag"] }, "C50640408165");
 	}
 
 	[Fact]
@@ -482,6 +580,156 @@ public class Test_VersionedCodeGen
 				Address = new VcLegacyAddress { City = "Paris", Street = "Rue" },
 				Items = [new VcLegacyAddress { City = "1", Street = "Rue" }],
 			});
+	}
+
+	#endregion
+
+	#region Hierarchies
+
+	[Fact]
+	public void BaseClassIsABlockInsideTheDerivedClass()
+	{
+		// size 10, then the VcBase block: size 1, BaseValue = 9 (its reserved slot 2 is last, so not written),
+		// then VcDerived's own slot 1: Name = "derived"
+		Check(new VcDerived { BaseValue = 9, Name = "derived" }, Derived, "CA" + "C112" + "8764657269766564");
+		Check(new VcDerived(), Derived, "C3C10040");
+	}
+
+	[Fact]
+	public void ThreeLevelsNestRecursively()
+	{
+		// C: size 7, B: size 4, A: size 1, A = 1, then B = "b", then C = 2 and Note = null.
+		// VcChainMiddle is not versioned and has no serialized members, so it has no block
+		Check(new VcChainC { A = 1, B = "b", C = 2 }, ChainC, "C7" + "C4" + "C102" + "8162" + "0440");
+
+		// the middle level serialized on its own
+		Check(new VcChainB { A = 1, B = "b" }, ChainB, "C4C1028162");
+	}
+
+	[Fact]
+	public void LongBaseBlockInsideShortAndLongDerivedParts()
+	{
+		// the B block is bigger than 63 bytes, so both it and its parent have the long prefix
+		var shortOwn = Check(new VcChainC { A = 1, B = new string('b', 100), C = 2 }, ChainC);
+		Assert.Equal(0x01, shortOwn[0]);
+		Assert.Equal(0x01, shortOwn[2]);
+
+		var longOwn = Check(new VcChainC { A = 1, B = new string('b', 100), C = 2, Note = new string('n', 100) }, ChainC);
+		Assert.Equal(0x01, longOwn[0]);
+		Assert.Equal(0x01, longOwn[3]);
+
+		// a long derived part with a short base block
+		var shortBase = Check(new VcChainC { A = 1, B = "b", C = 2, Note = new string('n', 100) }, ChainC);
+		Assert.Equal(0x01, shortBase[0]);
+		Assert.Equal(0xC4, shortBase[2]);
+	}
+
+	[Fact]
+	public void EmptyBaseLevelWritesAnEmptyBlock()
+	{
+		Check(new VcOnEmptyBase { Value = 3 }, OnEmptyBase, "C2" + "C0" + "06");
+	}
+
+	[Fact]
+	public void AnOverrideBelongsToTheClassThatDeclaresTheMember()
+	{
+		// Name is in the VcVirtualBase block, Extra in VcOverride's own slot 1
+		Check(new VcOverride { Name = "n", Extra = 5 }, Override, "C4" + "C2816E" + "0A");
+		Assert.Equal(
+			"VcOverride (versioned)\n" +
+			"VcVirtualBase:\n" +
+			"1: Name string\n" +
+			"VcOverride:\n" +
+			"1: Extra int",
+			BoisContractInfo.Describe(typeof(VcOverride)));
+	}
+
+	[Fact]
+	public void AHiddenBaseMemberIsWrittenInTheBaseBlock()
+	{
+		// size 3, the VcHideBase block: size 1, base Value = 1, then VcHideDerived's own Value = 2
+		var hide = new VcHideDerived { Value = 2 };
+		((VcHideBase)hide).Value = 1;
+		CheckHidden(hide, HideDerived, "C3" + "C102" + "04", x => x.Value == 2 && ((VcHideBase)x).Value == 1);
+
+		// today's format: the derived class's members, then the base class's
+		foreach (var (name, read) in Readers(HideDerived))
+		{
+			var actual = read(Hex("82" + "04" + "02"));
+			Assert.True(actual.Value == 2 && ((VcHideBase)actual).Value == 1, $"The {name} reader failed.");
+		}
+	}
+
+	[Fact]
+	public void AHiddenBaseFieldOfAnotherTypeIsWrittenInTheBaseBlock()
+	{
+		// the VcHideFieldBase block: int 7, then VcHideFieldDerived's own string "s"
+		var hide = new VcHideFieldDerived { Value = "s" };
+		((VcHideFieldBase)hide).Value = 7;
+		CheckHidden(hide, HideFieldDerived, "C4" + "C10E" + "8173", x => x.Value == "s" && ((VcHideFieldBase)x).Value == 7);
+	}
+
+	[Fact]
+	public void HiddenMembersOfAGenericBaseAreWrittenInTheBaseBlock()
+	{
+		// the VcHideGenericBase<string> block: Value "b", Count 3, then the derived Value 5 and Count "c"
+		var hide = new VcHideGenericDerived { Value = 5, Count = "c" };
+		((VcHideGenericBase<string>)hide).Value = "b";
+		((VcHideGenericBase<string>)hide).Count = 3;
+		CheckHidden(hide, HideGenericDerived, "C7" + "C3816206" + "0A8163", x =>
+			x.Value == 5 && x.Count == "c" &&
+			((VcHideGenericBase<string>)x).Value == "b" && ((VcHideGenericBase<string>)x).Count == 3);
+	}
+
+	/// <summary>
+	/// Every writer of both serializers writes <paramref name="hex"/>, and every reader reads it back. Assert.Equivalent
+	/// can't tell a hidden member from the member that hides it, so <paramref name="matches"/> checks the result.
+	/// </summary>
+	private static void CheckHidden<T>(T value, Gen<T> gen, string hex, Func<T, bool> matches)
+	{
+		foreach (var (name, data) in WriteAll(value, gen))
+			Assert.True(hex == Convert.ToHexString(data), $"{name} wrote {Convert.ToHexString(data)}, expected {hex}.");
+
+		foreach (var (name, read) in Readers(gen))
+			Assert.True(matches(read(Hex(hex))), $"The {name} reader failed.");
+	}
+
+	[Fact]
+	public void CorruptBaseBlockPrefixThrows()
+	{
+		// the base block must start with a size: a member count or null there is corrupt data
+		foreach (var prefix in new[] { "80", "40", "00", "02" })
+			AssertAllThrow<VcDerived, InvalidDataException>(Hex("C2" + prefix + "12"), Derived, "VcBase");
+	}
+
+	[Fact]
+	public void HierarchyDataFromBeforeTheSwitchIsRead()
+	{
+		// today's order is the derived class's members, then the base class's
+		var legacy = new VcLegacyDerived { BaseValue = 9, Name = "derived" };
+		var bytes = Check(legacy, LegacyDerived, "82" + "8764657269766564" + "12");
+		Assert.Equal(0x82, bytes[0]);
+
+		Check(legacy, LegacyDerived, Derived, new VcDerived { BaseValue = 9, Name = "derived" });
+		Check(new VcLegacyDerived { BaseValue = 9 }, LegacyDerived, Derived, new VcDerived { BaseValue = 9 });
+
+		// inside a list: read, and skipped by type when the list was removed
+		var holder = new VcLegacyDerivedHolder
+		{
+			Items = [legacy, new VcLegacyDerived { BaseValue = 1, Name = "x" }],
+			Tail = 7,
+		};
+		Check(holder, LegacyDerivedHolder, DerivedHolder, new VcDerivedHolder
+		{
+			Items = [new VcDerived { BaseValue = 9, Name = "derived" }, new VcDerived { BaseValue = 1, Name = "x" }],
+			Tail = 7,
+		});
+		Check(holder, LegacyDerivedHolder, DerivedHolderRemoved, new VcDerivedHolderRemoved { Tail = 7 });
+
+		// versioned hierarchy data in a removed list is jumped over by its size
+		var versioned = new VcDerivedHolder { Items = [new VcDerived { BaseValue = 2, Name = "v" }, null], Tail = 8 };
+		Check(versioned, DerivedHolder);
+		Check(versioned, DerivedHolder, DerivedHolderRemoved, new VcDerivedHolderRemoved { Tail = 8 });
 	}
 
 	#endregion
@@ -692,6 +940,33 @@ public class Test_VersionedCodeGen
 		Assert.True(afterFailure <= normal, $"The write after the failure allocated {afterFailure} bytes, a normal write {normal}.");
 	}
 
+	/// <summary>A caller's reader that can't tell its position.</summary>
+	private sealed class NoPositionReader(byte[] data) : BufferReaderBase
+	{
+		private readonly BinaryBufferReader _inner = new(data);
+
+		public override int Offset => _inner.Offset;
+		public override int Length => _inner.Length;
+		public override int Position { get => throw new NotSupportedException("No position."); set => throw new NotSupportedException("No position."); }
+		public override int Remaining => throw new NotSupportedException("No position.");
+		public override byte[] ReadBytes(int count) => _inner.ReadBytes(count);
+		public override int Read(byte[] buffer, int index, int count) => _inner.Read(buffer, index, count);
+		public override ReadOnlySpan<byte> ReadSpan(int count) => _inner.ReadSpan(count);
+		public override ReadOnlyMemory<byte> ReadMemory(int count) => _inner.ReadMemory(count);
+		protected override byte InternalReadByte() => _inner.ReadByte();
+		protected override ReadOnlySpan<byte> InternalReadSpan(int count) => _inner.ReadSpan(count);
+	}
+
+	[Fact]
+	public void ReaderWithoutAPositionIsRejected()
+	{
+		var data = Check(new VcCustomerV1 { Id = 7 }, CustomerV1);
+		var ex = Assert.Throws<NotSupportedException>(() => Scenarios.ReadCustomerV1(new NoPositionReader(data)));
+		Assert.Contains("VcCustomerV1", ex.Message);
+		Assert.Contains("position", ex.Message);
+		Assert.Equal("No position.", ex.InnerException?.Message);
+	}
+
 	#endregion
 
 	#region Generated code
@@ -749,8 +1024,10 @@ public class Test_VersionedCodeGen
 		[BoisReserved(2, typeof(string))]
 		public class Item
 		{
-			[BoisMember(1)] public int Id { get; set; }
-			[BoisMember(3)] public Item? Child { get; set; }
+			[BoisMember(1)]
+			public int Id { get; set; }
+			[BoisMember(3)]
+			public Item? Child { get; set; }
 		}
 
 		public class Plain { public int Id { get; set; } public List<int>? Items { get; set; } }
@@ -796,16 +1073,58 @@ public class Test_VersionedCodeGen
 	}
 
 	[Fact]
+	public void HierarchySlotListIsGroupedByClass()
+	{
+		var run = RunGenerator("""
+			[BoisContract(Versioned = true)]
+			public class Empty
+			{
+			}
+
+			[BoisContract(Versioned = true)]
+			public class Entity : Empty
+			{
+				[BoisMember(1)]
+				public int Id { get; set; }
+			}
+
+			[BoisContract(Versioned = true)]
+			public class Customer : Entity
+			{
+				[BoisMember(1)]
+				public string? Name { get; set; }
+			}
+			""", """
+			[BoisReader] public static partial Customer? ReadCustomer(byte[] source);
+			[BoisWriter] public static partial void WriteCustomer(Customer? model, byte[] output, int position, int length);
+			""");
+		AssertCompiles(run);
+
+		// the empty level has no goto, so it has no unused label
+		Assert.DoesNotContain(run.Output.GetDiagnostics(), static x => x.Id == "CS0164");
+		var lines = string.Join("|", run.Source.Split('\n').Select(static x => x.Trim()).Where(static x => x.StartsWith("//", StringComparison.Ordinal)));
+		Assert.Contains("// Customer (versioned)|// Empty:|// Entity:|// 1: Id int|// Customer:|// 1: Name string", lines);
+	}
+
+	[Fact]
 	public void ReservedSlotsOfUnsupportedTypesAreErrors()
 	{
 		var run = RunGenerator("""
 			[BoisContract(Versioned = true)]
 			[BoisReserved(1, typeof(System.Data.DataTable))]
-			public class WithTable { [BoisMember(2)] public int Id { get; set; } }
+			public class WithTable
+			{
+				[BoisMember(2)]
+				public int Id { get; set; }
+			}
 
 			[BoisContract(Versioned = true)]
 			[BoisReserved(1, typeof(System.Collections.Immutable.ImmutableArray<int>))]
-			public class WithStructCollection { [BoisMember(2)] public int Id { get; set; } }
+			public class WithStructCollection
+			{
+				[BoisMember(2)]
+				public int Id { get; set; }
+			}
 			""", """
 			[BoisWriter] public static partial void WriteTable(WithTable? model, Stream output);
 			[BoisWriter] public static partial void WriteStructCollection(WithStructCollection? model, Stream output);
@@ -817,4 +1136,47 @@ public class Test_VersionedCodeGen
 	}
 
 	#endregion
+}
+
+/// <summary>
+/// <see cref="CodeGen.BoisCodeGen.MaxVersionedObjectLength"/> is static, so this doesn't run in parallel with other tests.
+/// </summary>
+[Collection("UntrustedLimitSettings")]
+public class Test_VersionedCodeGenLimit
+{
+	private sealed class NonSeekableStream(Stream inner) : Stream
+	{
+		public override bool CanRead => true;
+		public override bool CanSeek => false;
+		public override bool CanWrite => false;
+		public override long Length => throw new NotSupportedException();
+		public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+		public override void Flush() { }
+		public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+		public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+		public override void SetLength(long value) => throw new NotSupportedException();
+		public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+	}
+
+	[Fact]
+	public void SizeAboveTheLimitIsRejectedBeforeSkipping()
+	{
+		var old = CodeGen.BoisCodeGen.MaxVersionedObjectLength;
+		try
+		{
+			CodeGen.BoisCodeGen.MaxVersionedObjectLength = 1000;
+
+			// 0x01 then the varint of 100,000: the data left is unknown on a non-seekable stream
+			var data = new byte[] { 0x01, 0xA0, 0x8D, 0x06, 0x0E };
+			var ex = Assert.Throws<InvalidDataException>(() => Scenarios.ReadOrder(new NonSeekableStream(new MemoryStream(data))));
+			Assert.Contains(nameof(CodeGen.BoisCodeGen.MaxVersionedObjectLength), ex.Message);
+
+			ex = Assert.Throws<InvalidDataException>(() => Scenarios.ReadOrder(data));
+			Assert.Contains(nameof(CodeGen.BoisCodeGen.MaxVersionedObjectLength), ex.Message);
+		}
+		finally
+		{
+			CodeGen.BoisCodeGen.MaxVersionedObjectLength = old;
+		}
+	}
 }

@@ -206,6 +206,32 @@ public class VcShape
 	[R.BoisMember(2), G.BoisMember(2)] public List<VcPoint> Points { get; set; }
 }
 
+/// <summary>A nullable versioned struct between two other slots.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcCornerV1
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public VcPoint? Corner { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public int Tail { get; set; }
+}
+
+/// <summary><see cref="VcCornerV1"/> with the nullable versioned struct removed.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+[R.BoisReserved(2, typeof(VcPoint?)), G.BoisReserved(2, typeof(VcPoint?))]
+public class VcCornerV2
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public int Tail { get; set; }
+}
+
 /// <summary>Contains itself once, and can be bigger than 63 bytes, so it has the long prefix.</summary>
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcNode
@@ -245,16 +271,179 @@ public class VcVPingB
 	[R.BoisMember(2), G.BoisMember(2)] public int Value { get; set; }
 }
 
+// each versioned class in a hierarchy numbers its own slots from 1, and is written as its own block
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 [R.BoisReserved(2, typeof(Guid?)), G.BoisReserved(2, typeof(Guid?))]
 public class VcBase
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int BaseValue { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int BaseValue { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcDerived : VcBase
 {
-	[R.BoisMember(3), G.BoisMember(3)] public string Name { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public string Name { get; set; }
+}
+
+/// <summary><see cref="VcDerived"/> before its classes became versioned. Today's member order is Name, then BaseValue.</summary>
+public class VcLegacyBase
+{
+	public int BaseValue { get; set; }
+}
+
+public class VcLegacyDerived : VcLegacyBase
+{
+	public string Name { get; set; }
+}
+
+/// <summary>A versioned holder of hierarchy objects, written before they became versioned.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcLegacyDerivedHolder
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public List<VcLegacyDerived> Items { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Tail { get; set; }
+}
+
+/// <summary><see cref="VcLegacyDerivedHolder"/> after the items became versioned.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcDerivedHolder
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public List<VcDerived> Items { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Tail { get; set; }
+}
+
+/// <summary><see cref="VcDerivedHolder"/> with the items removed, so they are skipped by their type.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+[R.BoisReserved(1, typeof(List<VcDerived>)), G.BoisReserved(1, typeof(List<VcDerived>))]
+public class VcDerivedHolderRemoved
+{
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Tail { get; set; }
+}
+
+/// <summary>Three versioned levels, with a class that is not versioned and has no serialized members between them.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcChainA
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int A { get; set; }
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcChainB : VcChainA
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public string B { get; set; }
+}
+
+public class VcChainMiddle : VcChainB
+{
+	[R.BoisMember(false), G.BoisMember(false)]
+	public string Ignored { get; set; }
+
+	public int Computed => Ignored?.Length ?? 0;
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcChainC : VcChainMiddle
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int C { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string Note { get; set; }
+}
+
+/// <summary>A versioned base with no members yet. It writes an empty block.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcEmptyBase
+{
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcOnEmptyBase : VcEmptyBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Value { get; set; }
+}
+
+/// <summary>An override belongs to the class that first declares the member.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcVirtualBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public virtual string Name { get; set; }
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcOverride : VcVirtualBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Extra { get; set; }
+
+	public override string Name { get; set; }
+}
+
+/// <summary>
+/// A derived member hides a base member of the same name and type with <c>new</c>. Each class's slot is the member
+/// declared on that class, so the base slot is the hidden base member.
+/// </summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcHideBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Value { get; set; }
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcHideDerived : VcHideBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public new int Value { get; set; }
+}
+
+/// <summary>Hidden fields, where the derived field has a different type.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcHideFieldBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Value;
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcHideFieldDerived : VcHideFieldBase
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public new string Value;
+}
+
+/// <summary>A generic base with a property and a field, both hidden by members of other types.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcHideGenericBase<T>
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public T Value { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Count;
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcHideGenericDerived : VcHideGenericBase<string>
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public new int Value { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public new string Count;
 }
 
 /// <summary>Every kind of value, in slots 1 to 36, then a tail slot.</summary>
@@ -356,6 +545,7 @@ public static partial class VersionedScenariosBois
 	[G.BoisReader] public static partial VcCustomerV1 ReadCustomerV1(Stream source);
 	[G.BoisReader] public static partial VcCustomerV1 ReadCustomerV1(byte[] buffer);
 	[G.BoisReader] public static partial VcCustomerV1 ReadCustomerV1(ReadOnlySpan<byte> source);
+	[G.BoisReader] public static partial VcCustomerV1 ReadCustomerV1(Salar.BinaryBuffers.BufferReaderBase reader);
 
 	[G.BoisWriter] public static partial void WriteCustomerV2(VcCustomerV2 model, Stream output);
 	[G.BoisWriter] public static partial void WriteCustomerV2(VcCustomerV2 model, byte[] output, int position, int length);
@@ -469,6 +659,20 @@ public static partial class VersionedScenariosBois
 	[G.BoisReader] public static partial VcShape ReadShape(byte[] buffer);
 	[G.BoisReader] public static partial VcShape ReadShape(ReadOnlySpan<byte> source);
 
+	[G.BoisWriter] public static partial void WriteCornerV1(VcCornerV1 model, Stream output);
+	[G.BoisWriter] public static partial void WriteCornerV1(VcCornerV1 model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteCornerV1(VcCornerV1 model, Span<byte> output);
+	[G.BoisReader] public static partial VcCornerV1 ReadCornerV1(Stream source);
+	[G.BoisReader] public static partial VcCornerV1 ReadCornerV1(byte[] buffer);
+	[G.BoisReader] public static partial VcCornerV1 ReadCornerV1(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteCornerV2(VcCornerV2 model, Stream output);
+	[G.BoisWriter] public static partial void WriteCornerV2(VcCornerV2 model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteCornerV2(VcCornerV2 model, Span<byte> output);
+	[G.BoisReader] public static partial VcCornerV2 ReadCornerV2(Stream source);
+	[G.BoisReader] public static partial VcCornerV2 ReadCornerV2(byte[] buffer);
+	[G.BoisReader] public static partial VcCornerV2 ReadCornerV2(ReadOnlySpan<byte> source);
+
 	[G.BoisWriter] public static partial void WriteNode(VcNode model, Stream output);
 	[G.BoisWriter] public static partial void WriteNode(VcNode model, byte[] output, int position, int length);
 	[G.BoisWriter] public static partial void WriteNode(VcNode model, Span<byte> output);
@@ -503,6 +707,83 @@ public static partial class VersionedScenariosBois
 	[G.BoisReader] public static partial VcDerived ReadDerived(Stream source);
 	[G.BoisReader] public static partial VcDerived ReadDerived(byte[] buffer);
 	[G.BoisReader] public static partial VcDerived ReadDerived(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteLegacyDerived(VcLegacyDerived model, Stream output);
+	[G.BoisWriter] public static partial void WriteLegacyDerived(VcLegacyDerived model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteLegacyDerived(VcLegacyDerived model, Span<byte> output);
+	[G.BoisReader] public static partial VcLegacyDerived ReadLegacyDerived(Stream source);
+	[G.BoisReader] public static partial VcLegacyDerived ReadLegacyDerived(byte[] buffer);
+	[G.BoisReader] public static partial VcLegacyDerived ReadLegacyDerived(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteLegacyDerivedHolder(VcLegacyDerivedHolder model, Stream output);
+	[G.BoisWriter] public static partial void WriteLegacyDerivedHolder(VcLegacyDerivedHolder model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteLegacyDerivedHolder(VcLegacyDerivedHolder model, Span<byte> output);
+	[G.BoisReader] public static partial VcLegacyDerivedHolder ReadLegacyDerivedHolder(Stream source);
+	[G.BoisReader] public static partial VcLegacyDerivedHolder ReadLegacyDerivedHolder(byte[] buffer);
+	[G.BoisReader] public static partial VcLegacyDerivedHolder ReadLegacyDerivedHolder(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteDerivedHolder(VcDerivedHolder model, Stream output);
+	[G.BoisWriter] public static partial void WriteDerivedHolder(VcDerivedHolder model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteDerivedHolder(VcDerivedHolder model, Span<byte> output);
+	[G.BoisReader] public static partial VcDerivedHolder ReadDerivedHolder(Stream source);
+	[G.BoisReader] public static partial VcDerivedHolder ReadDerivedHolder(byte[] buffer);
+	[G.BoisReader] public static partial VcDerivedHolder ReadDerivedHolder(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteDerivedHolderRemoved(VcDerivedHolderRemoved model, Stream output);
+	[G.BoisWriter] public static partial void WriteDerivedHolderRemoved(VcDerivedHolderRemoved model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteDerivedHolderRemoved(VcDerivedHolderRemoved model, Span<byte> output);
+	[G.BoisReader] public static partial VcDerivedHolderRemoved ReadDerivedHolderRemoved(Stream source);
+	[G.BoisReader] public static partial VcDerivedHolderRemoved ReadDerivedHolderRemoved(byte[] buffer);
+	[G.BoisReader] public static partial VcDerivedHolderRemoved ReadDerivedHolderRemoved(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteChainC(VcChainC model, Stream output);
+	[G.BoisWriter] public static partial void WriteChainC(VcChainC model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteChainC(VcChainC model, Span<byte> output);
+	[G.BoisReader] public static partial VcChainC ReadChainC(Stream source);
+	[G.BoisReader] public static partial VcChainC ReadChainC(byte[] buffer);
+	[G.BoisReader] public static partial VcChainC ReadChainC(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteChainB(VcChainB model, Stream output);
+	[G.BoisWriter] public static partial void WriteChainB(VcChainB model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteChainB(VcChainB model, Span<byte> output);
+	[G.BoisReader] public static partial VcChainB ReadChainB(Stream source);
+	[G.BoisReader] public static partial VcChainB ReadChainB(byte[] buffer);
+	[G.BoisReader] public static partial VcChainB ReadChainB(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteOnEmptyBase(VcOnEmptyBase model, Stream output);
+	[G.BoisWriter] public static partial void WriteOnEmptyBase(VcOnEmptyBase model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteOnEmptyBase(VcOnEmptyBase model, Span<byte> output);
+	[G.BoisReader] public static partial VcOnEmptyBase ReadOnEmptyBase(Stream source);
+	[G.BoisReader] public static partial VcOnEmptyBase ReadOnEmptyBase(byte[] buffer);
+	[G.BoisReader] public static partial VcOnEmptyBase ReadOnEmptyBase(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteOverride(VcOverride model, Stream output);
+	[G.BoisWriter] public static partial void WriteOverride(VcOverride model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteOverride(VcOverride model, Span<byte> output);
+	[G.BoisReader] public static partial VcOverride ReadOverride(Stream source);
+	[G.BoisReader] public static partial VcOverride ReadOverride(byte[] buffer);
+	[G.BoisReader] public static partial VcOverride ReadOverride(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteHideDerived(VcHideDerived model, Stream output);
+	[G.BoisWriter] public static partial void WriteHideDerived(VcHideDerived model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteHideDerived(VcHideDerived model, Span<byte> output);
+	[G.BoisReader] public static partial VcHideDerived ReadHideDerived(Stream source);
+	[G.BoisReader] public static partial VcHideDerived ReadHideDerived(byte[] buffer);
+	[G.BoisReader] public static partial VcHideDerived ReadHideDerived(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteHideFieldDerived(VcHideFieldDerived model, Stream output);
+	[G.BoisWriter] public static partial void WriteHideFieldDerived(VcHideFieldDerived model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteHideFieldDerived(VcHideFieldDerived model, Span<byte> output);
+	[G.BoisReader] public static partial VcHideFieldDerived ReadHideFieldDerived(Stream source);
+	[G.BoisReader] public static partial VcHideFieldDerived ReadHideFieldDerived(byte[] buffer);
+	[G.BoisReader] public static partial VcHideFieldDerived ReadHideFieldDerived(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteHideGenericDerived(VcHideGenericDerived model, Stream output);
+	[G.BoisWriter] public static partial void WriteHideGenericDerived(VcHideGenericDerived model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteHideGenericDerived(VcHideGenericDerived model, Span<byte> output);
+	[G.BoisReader] public static partial VcHideGenericDerived ReadHideGenericDerived(Stream source);
+	[G.BoisReader] public static partial VcHideGenericDerived ReadHideGenericDerived(byte[] buffer);
+	[G.BoisReader] public static partial VcHideGenericDerived ReadHideGenericDerived(ReadOnlySpan<byte> source);
 
 	[G.BoisWriter] public static partial void WriteAllV1(VcAllV1 model, Stream output);
 	[G.BoisWriter] public static partial void WriteAllV1(VcAllV1 model, byte[] output, int position, int length);

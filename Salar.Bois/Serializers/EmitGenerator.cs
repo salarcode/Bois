@@ -1173,31 +1173,61 @@ namespace Salar.Bois.Serializers
 				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
 				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(PrimitiveWriter),
 					nameof(PrimitiveWriter.WriteNullValue), typeof(BufferWriterBase)));
-				il.Emit(OpCodes.Br_S, codeEnds);
+				il.Emit(OpCodes.Br, codeEnds);
 			}
 
-			// NumericSerializers.WriteUIntNullableMemberCount(writer, (uint)coll.Count);
-			il.MarkLabel(actualCode);
-
-			il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
-			il.LoadLocalValue(instanceVar); // instance coll
-			il.Emit(OpCodes.Callvirt,
-				// ReSharper disable once PossibleNullReferenceException
-				meth: collectionType.GetProperty(nameof(ICollection.Count)).GetGetMethod());
-			il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
-				nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
-			il.Emit(OpCodes.Nop);
-
-
-			// IEnumerator enumerator = nameValueCollection.GetEnumerator();
-			il.LoadLocalValue(instanceVar); // instance coll
 			var getEnumeratorMethodInfo =
 				collectionType.GetMethod(nameof(ICollection.GetEnumerator), BindingFlags.Instance | BindingFlags.Public) ??
 				typeof(IEnumerable<>)
 					.MakeGenericType(collectionType.GetGenericArguments()[0]).GetMethod(nameof(IEnumerable.GetEnumerator));
+			var enumuratorType = getEnumeratorMethodInfo.ReturnType;
+
+			// reading key-value type
+			var genericTypes = enumuratorType.GetGenericArguments();
+			Type valueType;
+			if (genericTypes.Length == 0)
+			{
+				valueType = ReflectionHelper.FindUnderlyingGenericElementType(collectionType);
+				if (valueType == null)
+				{
+					throw new InvalidTypeException(
+						$"Collection type '{collectionType}' is not generic and only generic types are supported.");
+				}
+			}
+			else
+			{
+				valueType = genericTypes[0];
+			}
+			var nullableItems = IsNullableStructItem(valueType);
+
+			// NumericSerializers.WriteUIntNullableMemberCount(writer, (uint)coll.Count);
+			il.MarkLabel(actualCode);
+
+			Action loadCount = () =>
+			{
+				il.LoadLocalValue(instanceVar); // instance coll
+				il.Emit(OpCodes.Callvirt,
+					// ReSharper disable once PossibleNullReferenceException
+					meth: collectionType.GetProperty(nameof(ICollection.Count)).GetGetMethod());
+			};
+			if (nullableItems)
+			{
+				WriteNullableItemsCount(il, instanceVar, GetNullableItemsScanMethod(collectionType, valueType), loadCount, codeEnds);
+			}
+			else
+			{
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				loadCount();
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
+					nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
+				il.Emit(OpCodes.Nop);
+			}
+
+
+			// IEnumerator enumerator = nameValueCollection.GetEnumerator();
+			il.LoadLocalValue(instanceVar); // instance coll
 			il.Emit(OpCodes.Callvirt, getEnumeratorMethodInfo);
 
-			var enumuratorType = getEnumeratorMethodInfo.ReturnType;
 			var enumurator = il.DeclareLocal(enumuratorType);
 			il.StoreLocal(enumurator);
 
@@ -1228,24 +1258,7 @@ namespace Salar.Bois.Serializers
 				}
 
 
-				il.Emit(OpCodes.Brfalse_S, blockEnd);
-
-				// reading key-value type
-				var genericTypes = enumuratorType.GetGenericArguments();
-				Type valueType;
-				if (genericTypes.Length == 0)
-				{
-					valueType = ReflectionHelper.FindUnderlyingGenericElementType(collectionType);
-					if (valueType == null)
-					{
-						throw new InvalidTypeException(
-							$"Collection type '{collectionType}' is not generic and only generic types are supported.");
-					}
-				}
-				else
-				{
-					valueType = genericTypes[0];
-				}
+				il.Emit(OpCodes.Brfalse, blockEnd);
 
 				// var item = arrEnumurator.Current;
 				var dicItemType = valueType;
@@ -1292,6 +1305,10 @@ namespace Salar.Bois.Serializers
 							return valueType;
 						});
 				}
+				else if (nullableItems)
+				{
+					WriteNullableStructItem(il, dicItemVar);
+				}
 				else
 				{
 					// for complex types, a method is generated
@@ -1304,7 +1321,7 @@ namespace Salar.Bois.Serializers
 				}
 
 				// end of loop
-				il.Emit(OpCodes.Br_S, loopStart);
+				il.Emit(OpCodes.Br, loopStart);
 
 				// end of block
 				il.MarkLabel(blockEnd);
@@ -1392,29 +1409,68 @@ namespace Salar.Bois.Serializers
 				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
 				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(PrimitiveWriter),
 					nameof(PrimitiveWriter.WriteNullValue), typeof(BufferWriterBase)));
-				il.Emit(OpCodes.Br_S, codeEnds);
+				il.Emit(OpCodes.Br, codeEnds);
 			}
+
+			var getEnumeratorMethodInfo = dictionaryType.GetMethod(nameof(IDictionary.GetEnumerator),
+				BindingFlags.Instance | BindingFlags.Public);
+			var enumuratorType = getEnumeratorMethodInfo.ReturnType;
+
+			// reading key-value type
+			var genericTypes = enumuratorType.GetGenericArguments();
+			if (genericTypes.Length < 2)
+			{
+				genericTypes = ReflectionHelper.FindUnderlyingGenericDictionaryElementType(dictionaryType);
+				if (genericTypes == null)
+				{
+					var dictionaryBaseType = ReflectionHelper.FindUnderlyingGenericElementType(dictionaryType);
+					genericTypes = dictionaryBaseType.GetGenericArguments();
+				}
+			}
+			var keyType = genericTypes[0];
+			var valueType = genericTypes[1];
+			var nullableKeys = IsNullableStructItem(keyType);
+			var nullableValues = IsNullableStructItem(valueType);
 
 			// NumericSerializers.WriteUIntNullableMemberCount(writer, (uint)coll.Count);
 			il.MarkLabel(actualCode);
 
-			il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
-			il.LoadLocalValue(instanceVar); // instance coll
-			il.Emit(OpCodes.Callvirt,
-				// ReSharper disable once PossibleNullReferenceException
-				meth: dictionaryType.GetProperty(nameof(IDictionary.Count)).GetGetMethod());
-			il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
-				nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
-			il.Emit(OpCodes.Nop);
+			Action loadCount = () =>
+			{
+				il.LoadLocalValue(instanceVar); // instance coll
+				il.Emit(OpCodes.Callvirt,
+					// ReSharper disable once PossibleNullReferenceException
+					meth: dictionaryType.GetProperty(nameof(IDictionary.Count)).GetGetMethod());
+			};
+			// when every value is null, the keys are written without values, as before. Nullable struct keys always
+			// have a value, so with them every entry is written in the new format.
+			var hasValuesVar = nullableValues && !nullableKeys ? il.DeclareLocal(typeof(bool)) : null;
+			if (nullableKeys)
+			{
+				// NullableItemsFormat.WriteKeyedCount(writer, (uint)coll.Count);
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				loadCount();
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NullableItemsFormat),
+					nameof(NullableItemsFormat.WriteKeyedCount), typeof(BufferWriterBase), typeof(uint)));
+			}
+			else if (nullableValues)
+			{
+				WriteNullableItemsCount(il, instanceVar, GetNullableValuesScanMethod(dictionaryType, keyType, valueType), loadCount, codeEnds, hasValuesVar);
+			}
+			else
+			{
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				loadCount();
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
+					nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
+				il.Emit(OpCodes.Nop);
+			}
 
 
 			// IEnumerator enumerator = nameValueCollection.GetEnumerator();
 			il.LoadLocalValue(instanceVar); // instance coll
-			var getEnumeratorMethodInfo = dictionaryType.GetMethod(nameof(IDictionary.GetEnumerator),
-				BindingFlags.Instance | BindingFlags.Public);
 			il.Emit(OpCodes.Callvirt, getEnumeratorMethodInfo);
 
-			var enumuratorType = getEnumeratorMethodInfo.ReturnType;
 			var enumurator = il.DeclareLocal(enumuratorType);
 			il.StoreLocal(enumurator);
 
@@ -1437,22 +1493,7 @@ namespace Salar.Bois.Serializers
 					il.Emit(OpCodes.Callvirt, moveNextInfo);
 				}
 
-				il.Emit(OpCodes.Brfalse_S, blockEnd);
-
-				// reading key-value type
-				var genericTypes = enumuratorType.GetGenericArguments();
-				if (genericTypes.Length < 2)
-				{
-					genericTypes = ReflectionHelper.FindUnderlyingGenericDictionaryElementType(dictionaryType);
-					if (genericTypes == null)
-					{
-						var dictionaryBaseType = ReflectionHelper.FindUnderlyingGenericElementType(dictionaryType);
-						genericTypes = dictionaryBaseType.GetGenericArguments();
-					}
-				}
-				var keyType = genericTypes[0];
-				var valueType = genericTypes[1];
-
+				il.Emit(OpCodes.Brfalse, blockEnd);
 
 				// var item = arrEnumurator.Current;
 				var dicItemType = typeof(KeyValuePair<,>).MakeGenericType(keyType, valueType);
@@ -1487,6 +1528,18 @@ namespace Salar.Bois.Serializers
 							return keyType;
 						});
 				}
+				else if (nullableKeys)
+				{
+					// var key = item.Key;
+					var keyVar = il.DeclareLocal(keyType);
+					il.LoadLocalAuto(dicItemVar);
+					il.Emit(OpCodes.Call,
+						// ReSharper disable once PossibleNullReferenceException
+						dicItemType.GetProperty("Key").GetGetMethod());
+					il.StoreLocal(keyVar);
+
+					WriteNullableStructItem(il, keyVar);
+				}
 				else
 				{
 					// for complex types, a method is generated
@@ -1517,6 +1570,27 @@ namespace Salar.Bois.Serializers
 							return valueType;
 						});
 				}
+				else if (nullableValues)
+				{
+					// if (hasValues)
+					var valueEnds = il.DefineLabel();
+					if (hasValuesVar != null)
+					{
+						il.LoadLocalValue(hasValuesVar);
+						il.Emit(OpCodes.Brfalse, valueEnds);
+					}
+
+					// var value = item.Value;
+					var valueVar = il.DeclareLocal(valueType);
+					il.LoadLocalAuto(dicItemVar);
+					il.Emit(OpCodes.Call,
+						// ReSharper disable once PossibleNullReferenceException
+						dicItemType.GetProperty("Value").GetGetMethod());
+					il.StoreLocal(valueVar);
+
+					WriteNullableStructItem(il, valueVar);
+					il.MarkLabel(valueEnds);
+				}
 				else
 				{
 					// for complex types, a method is generated
@@ -1531,7 +1605,7 @@ namespace Salar.Bois.Serializers
 					il.Emit(OpCodes.Call, meth: valueTypeInfo.WriterMethod);
 				}
 
-				il.Emit(OpCodes.Br_S, loopStart);
+				il.Emit(OpCodes.Br, loopStart);
 
 				// end of block
 				il.MarkLabel(blockEnd);
@@ -1623,20 +1697,32 @@ namespace Salar.Bois.Serializers
 					nameof(PrimitiveWriter.WriteNullValue), typeof(BufferWriterBase)));
 				il.Emit(OpCodes.Nop);
 
-				il.Emit(OpCodes.Br_S, codeEnds);
+				il.Emit(OpCodes.Br, codeEnds);
 				il.Emit(OpCodes.Nop);
 			}
 
 			// NumericSerializers.WriteUIntNullableMemberCount(writer,(uint) arr.Length);
 			il.MarkLabel(actualCode);
 
-			il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
-			il.LoadLocalValue(instanceVar); // instance arr
-			il.Emit(OpCodes.Ldlen); // array length
-			il.Emit(OpCodes.Conv_I4);
-			il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
-				nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
-			il.Emit(OpCodes.Nop);
+			var nullableItems = IsNullableStructItem(arrItemType);
+			Action loadCount = () =>
+			{
+				il.LoadLocalValue(instanceVar); // instance arr
+				il.Emit(OpCodes.Ldlen); // array length
+				il.Emit(OpCodes.Conv_I4);
+			};
+			if (nullableItems)
+			{
+				WriteNullableItemsCount(il, instanceVar, GetNullableItemsScanMethod(arrayType, arrItemType), loadCount, codeEnds);
+			}
+			else
+			{
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				loadCount();
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
+					nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
+				il.Emit(OpCodes.Nop);
+			}
 
 
 			// CODE-FOR: int loopIndex = 0;
@@ -1651,7 +1737,7 @@ namespace Salar.Bois.Serializers
 
 			// loop start
 			var LoopCompareLabel = il.DefineLabel();
-			il.Emit(OpCodes.Br_S, LoopCompareLabel);
+			il.Emit(OpCodes.Br, LoopCompareLabel);
 			{
 				var LoopStartLabel = il.DefineLabel();
 				il.MarkLabel(LoopStartLabel);
@@ -1672,6 +1758,17 @@ namespace Salar.Bois.Serializers
 
 							return arrItemType;
 						});
+				}
+				else if (nullableItems)
+				{
+					// CODE-FOR: var item = array[index];
+					var itemVar = il.DeclareLocal(arrItemType);
+					il.LoadLocalValue(instanceVar); // instance arr
+					il.LoadLocalValue(loopIndexVar_Shared); // index
+					il.ReadArrayItem(arrItemType);
+					il.StoreLocal(itemVar);
+
+					WriteNullableStructItem(il, itemVar);
 				}
 				else
 				{
@@ -1700,7 +1797,7 @@ namespace Salar.Bois.Serializers
 				il.LoadLocalValue(loopIndexVar_Shared); // index
 				il.LoadLocalValue(loopCountVar_Shared); // count
 				il.Emit(OpCodes.Clt);
-				il.Emit(OpCodes.Brtrue_S, LoopStartLabel);
+				il.Emit(OpCodes.Brtrue, LoopStartLabel);
 			}
 
 			il.MarkLabel(codeEnds);
@@ -2908,9 +3005,20 @@ namespace Salar.Bois.Serializers
 			}
 			var methodReadVarInt32Nullable = GetGenericWriterMethod(typeof(NumericSerializers), nameof(NumericSerializers.ReadVarUInt32Nullable), new[] { typeof(BufferReaderBase) });
 
+			// a list of nullable structs has its own count, which tells whether item bytes follow
+			var nullableItems = IsNullableStructItem(ReflectionHelper.FindUnderlyingGenericElementType(collectionType));
+			var hasItemsVar = nullableItems ? il.DeclareLocal(typeof(bool)) : null;
+
 			// var num = NumericSerializers.ReadVarUInt32Nullable(reader);
-			il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
-			il.Emit(OpCodes.Call, meth: methodReadVarInt32Nullable);
+			if (nullableItems)
+			{
+				ReadNullableItemsCount(il, hasItemsVar);
+			}
+			else
+			{
+				il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+				il.Emit(OpCodes.Call, meth: methodReadVarInt32Nullable);
+			}
 			var itemCountNullableVar_shared = variableCache.GetOrAdd(methodReadVarInt32Nullable.ReturnType);
 			var itemCountVar_shared = variableCache.GetOrAdd(ReflectionHelper.FindUnderlyingGenericElementType(methodReadVarInt32Nullable.ReturnType));
 			il.StoreLocal(itemCountNullableVar_shared);
@@ -2954,7 +3062,7 @@ namespace Salar.Bois.Serializers
 			{
 				// Ignore this: jump to value compare
 				var compareIndex = il.DefineLabel();
-				il.Emit(OpCodes.Br_S, compareIndex);
+				il.Emit(OpCodes.Br, compareIndex);
 
 				var startOfLoop = il.DefineLabel();
 				il.MarkLabel(startOfLoop);
@@ -2985,13 +3093,20 @@ namespace Salar.Bois.Serializers
 				}
 				else
 				{
-					// for complex types, a method is generated
-					var valueTypeInfo = BoisTypeCache.GetRootTypeComputed(valueType, true, false, ResolveBufferType(typeof(BufferReaderBase)));
-
 					il.LoadLocalValue(collectionInstance);
-					il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
-					il.Emit(OpCodes.Ldarg_1); // Encoding
-					il.Emit(OpCodes.Call, meth: valueTypeInfo.ReaderMethod);
+					if (nullableItems)
+					{
+						ReadNullableStructItem(il, valueType, hasItemsVar);
+					}
+					else
+					{
+						// for complex types, a method is generated
+						var valueTypeInfo = BoisTypeCache.GetRootTypeComputed(valueType, true, false, ResolveBufferType(typeof(BufferReaderBase)));
+
+						il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+						il.Emit(OpCodes.Ldarg_1); // Encoding
+						il.Emit(OpCodes.Call, meth: valueTypeInfo.ReaderMethod);
+					}
 
 					if (addMethodInfo.NeedsArgumentBoxing)
 						il.Emit(OpCodes.Box, valueType);
@@ -3013,7 +3128,7 @@ namespace Salar.Bois.Serializers
 				il.Emit(OpCodes.Ldloc, forIndexVar);
 				il.Emit(OpCodes.Ldloc, itemCountVar_shared);
 				il.Emit(OpCodes.Clt_Un);
-				il.Emit(OpCodes.Brtrue_S, startOfLoop);
+				il.Emit(OpCodes.Brtrue, startOfLoop);
 			}
 
 			// emitSample.GenericList = list2;
@@ -3098,9 +3213,37 @@ namespace Salar.Bois.Serializers
 			var itemCountNullableVar_shared = variableCache.GetOrAdd(methodReadVarInt32Nullable.ReturnType);
 			var itemCountVar_shared = variableCache.GetOrAdd(ReflectionHelper.FindUnderlyingGenericElementType(methodReadVarInt32Nullable.ReturnType));
 
+			// a dictionary of nullable struct values has its own count, which tells whether value bytes follow. With
+			// nullable struct keys, every key and value follows.
+			var keyValueTypes = ReflectionHelper.FindUnderlyingGenericDictionaryElementType(dictionaryType);
+			var nullableKeys = IsNullableStructItem(keyValueTypes?[0]);
+			var nullableValues = IsNullableStructItem(keyValueTypes?[1]);
+			var hasItemsVar = nullableValues ? il.DeclareLocal(typeof(bool)) : null;
+
 			// var num = NumericSerializers.ReadVarInt32Nullable(reader);
-			il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
-			il.Emit(OpCodes.Call, meth: methodReadVarInt32Nullable);
+			if (nullableKeys)
+			{
+				if (nullableValues)
+				{
+					// hasItems = true;
+					il.Emit(OpCodes.Ldc_I4_1);
+					il.StoreLocal(hasItemsVar);
+				}
+
+				// NullableItemsFormat.ReadKeyedCount(reader);
+				il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NullableItemsFormat),
+					nameof(NullableItemsFormat.ReadKeyedCount), typeof(BufferReaderBase)));
+			}
+			else if (nullableValues)
+			{
+				ReadNullableItemsCount(il, hasItemsVar);
+			}
+			else
+			{
+				il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+				il.Emit(OpCodes.Call, meth: methodReadVarInt32Nullable);
+			}
 			il.StoreLocal(itemCountNullableVar_shared);
 
 			// if (num.HasValue)
@@ -3108,7 +3251,7 @@ namespace Salar.Bois.Serializers
 			il.Emit(OpCodes.Call,
 				// ReSharper disable once PossibleNullReferenceException
 				meth: methodReadVarInt32Nullable.ReturnType.GetProperty(nameof(Nullable<uint>.HasValue)).GetGetMethod());
-			il.Emit(OpCodes.Brfalse_S, beforeEndReturn);
+			il.Emit(OpCodes.Brfalse, beforeEndReturn);
 
 			// int value = num.Value;
 			il.LoadLocalAddress(itemCountNullableVar_shared);
@@ -3132,7 +3275,7 @@ namespace Salar.Bois.Serializers
 			{
 				// Ignore this: jump to value compare
 				var compareIndex = il.DefineLabel();
-				il.Emit(OpCodes.Br_S, compareIndex);
+				il.Emit(OpCodes.Br, compareIndex);
 
 				var startOfLoop = il.DefineLabel();
 				il.MarkLabel(startOfLoop);
@@ -3158,6 +3301,24 @@ namespace Salar.Bois.Serializers
 							il.Emit(OpCodes.Box, keyType);
 					});
 				}
+				else if (nullableKeys)
+				{
+					// NullableItemsFormat.ReadKeyPrefix(reader);
+					il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+					il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NullableItemsFormat),
+						nameof(NullableItemsFormat.ReadKeyPrefix), typeof(BufferReaderBase)));
+
+					// new T?(computed_function_name(reader, encoding))
+					var keyStructType = Nullable.GetUnderlyingType(keyType);
+					var keyTypeInfo = BoisTypeCache.GetRootTypeComputed(keyStructType, true, false, ResolveBufferType(typeof(BufferReaderBase)));
+					il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+					il.Emit(OpCodes.Ldarg_1); // Encoding
+					il.Emit(OpCodes.Call, meth: keyTypeInfo.ReaderMethod);
+					il.Emit(OpCodes.Newobj, keyType.GetConstructor(new[] { keyStructType }));
+
+					if (addMethodInfo.NeedsArgumentBoxing)
+						il.Emit(OpCodes.Box, keyType);
+				}
 				else
 				{
 					// for complex types, a method is generated
@@ -3180,6 +3341,13 @@ namespace Salar.Bois.Serializers
 						if (addMethodInfo.ValueNeedsArgumentBoxing)
 							il.Emit(OpCodes.Box, valueType);
 					});
+				}
+				else if (nullableValues)
+				{
+					ReadNullableStructItem(il, valueType, hasItemsVar);
+
+					if (addMethodInfo.ValueNeedsArgumentBoxing)
+						il.Emit(OpCodes.Box, valueType);
 				}
 				else
 				{
@@ -3213,7 +3381,7 @@ namespace Salar.Bois.Serializers
 				il.Emit(OpCodes.Ldloc, forIndexVar);
 				il.Emit(OpCodes.Ldloc, itemCountVar_shared);
 				il.Emit(OpCodes.Clt_Un);
-				il.Emit(OpCodes.Brtrue_S, startOfLoop);
+				il.Emit(OpCodes.Brtrue, startOfLoop);
 			}
 
 			// emitSample.GenericDictionary = dictionary;
@@ -3442,9 +3610,20 @@ namespace Salar.Bois.Serializers
 			}
 			var methodReadVarInt32Nullable = GetGenericWriterMethod(typeof(NumericSerializers), nameof(NumericSerializers.ReadVarUInt32Nullable), new[] { typeof(BufferReaderBase) });
 
+			// an array of nullable structs has its own count, which tells whether item bytes follow
+			var nullableItems = IsNullableStructItem(arrType.GetElementType());
+			var hasItemsVar = nullableItems ? il.DeclareLocal(typeof(bool)) : null;
+
 			// var num = NumericSerializers.ReadVarInt32Nullable(reader);
-			il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
-			il.Emit(OpCodes.Call, meth: methodReadVarInt32Nullable);
+			if (nullableItems)
+			{
+				ReadNullableItemsCount(il, hasItemsVar);
+			}
+			else
+			{
+				il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+				il.Emit(OpCodes.Call, meth: methodReadVarInt32Nullable);
+			}
 			var itemCountNullableVar_shared = variableCache.GetOrAdd(methodReadVarInt32Nullable.ReturnType);
 			var itemCountVar_shared = variableCache.GetOrAdd(ReflectionHelper.FindUnderlyingGenericElementType(methodReadVarInt32Nullable.ReturnType));
 			il.StoreLocal(itemCountNullableVar_shared);
@@ -3483,7 +3662,7 @@ namespace Salar.Bois.Serializers
 			{
 				// Ignore this: jump to value compare
 				var compareIndex = il.DefineLabel();
-				il.Emit(OpCodes.Br_S, compareIndex);
+				il.Emit(OpCodes.Br, compareIndex);
 
 				var startOfLoop = il.DefineLabel();
 				il.MarkLabel(startOfLoop);
@@ -3498,6 +3677,13 @@ namespace Salar.Bois.Serializers
 					{
 						il.Emit(OpCodes.Stelem, arrayItemType);
 					});
+				}
+				else if (nullableItems)
+				{
+					il.LoadLocalValue(arrInstance);
+					il.Emit(OpCodes.Ldloc, forIndexVar);
+					ReadNullableStructItem(il, arrayItemType, hasItemsVar);
+					il.Emit(OpCodes.Stelem, arrayItemType);
 				}
 				else
 				{
@@ -3524,7 +3710,7 @@ namespace Salar.Bois.Serializers
 				il.Emit(OpCodes.Ldloc, forIndexVar);
 				il.Emit(OpCodes.Ldloc, itemCountVar_shared);
 				il.Emit(OpCodes.Clt_Un);
-				il.Emit(OpCodes.Brtrue_S, startOfLoop);
+				il.Emit(OpCodes.Brtrue, startOfLoop);
 			}
 
 			// emitSample.GenericList = list2;
@@ -3561,6 +3747,181 @@ namespace Salar.Bois.Serializers
 			// returning the variables
 			variableCache.ReturnVariable(itemCountNullableVar_shared);
 			variableCache.ReturnVariable(itemCountVar_shared);
+		}
+
+		#endregion
+
+		#region Nullable Struct Items
+
+		/// <summary>
+		/// A nullable struct that is not a basic type (Point?, not int? or DateTime?), as an item of a list, set or array,
+		/// or a dictionary value. These collections use <see cref="NullableItemsFormat"/>.
+		/// </summary>
+		internal static bool IsNullableStructItem(Type itemType)
+		{
+			return itemType != null &&
+				   Nullable.GetUnderlyingType(itemType) != null &&
+				   BoisTypeCache.GetBasicType(itemType).KnownType == EnBasicKnownType.Unknown;
+		}
+
+		/// <summary>
+		/// The <see cref="NullableItemsScan"/> method that tells whether the collection has an item with a value.
+		/// </summary>
+		private static MethodInfo GetNullableItemsScanMethod(Type collectionType, Type itemType)
+		{
+			string name;
+			if (collectionType.IsArray)
+				name = nameof(NullableItemsScan.AnyHasValueInArray);
+			else if (collectionType.IsGenericType && collectionType.GetGenericTypeDefinition() == typeof(List<>))
+				name = nameof(NullableItemsScan.AnyHasValueInList);
+			else
+				name = nameof(NullableItemsScan.AnyHasValue);
+
+			return typeof(NullableItemsScan).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)
+				.MakeGenericMethod(Nullable.GetUnderlyingType(itemType));
+		}
+
+		/// <summary>
+		/// The <see cref="NullableItemsScan"/> method that tells whether the dictionary has a value that is not null.
+		/// </summary>
+		private static MethodInfo GetNullableValuesScanMethod(Type dictionaryType, Type keyType, Type valueType)
+		{
+			var name = dictionaryType.IsGenericType && dictionaryType.GetGenericTypeDefinition() == typeof(Dictionary<,>)
+				? nameof(NullableItemsScan.AnyValueHasValueInDictionary)
+				: nameof(NullableItemsScan.AnyValueHasValue);
+
+			return typeof(NullableItemsScan).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)
+				.MakeGenericMethod(keyType, Nullable.GetUnderlyingType(valueType));
+		}
+
+		/// <summary>
+		/// Writes the count of a collection of nullable structs. When no item has a value, writes today's count, and
+		/// then either jumps to <paramref name="codeEnds"/> as no item bytes follow (lists, sets, arrays), or, when
+		/// <paramref name="hasValuesVar"/> is given (dictionaries, whose keys still follow), stores false in it.
+		/// </summary>
+		private static void WriteNullableItemsCount(ILGenerator il, LocalBuilder instanceVar, MethodInfo scanMethod, Action loadCount, Label codeEnds, LocalBuilder hasValuesVar = null)
+		{
+			var hasValue = il.DefineLabel();
+			var countEnds = il.DefineLabel();
+
+			// if (!NullableItemsScan.AnyHasValue(coll))
+			il.LoadLocalValue(instanceVar);
+			il.Emit(OpCodes.Call, scanMethod);
+			if (hasValuesVar != null)
+			{
+				il.StoreLocal(hasValuesVar);
+				il.LoadLocalValue(hasValuesVar);
+			}
+			il.Emit(OpCodes.Brtrue, hasValue);
+			{
+				// NumericSerializers.WriteUIntNullableMemberCount(writer, (uint)coll.Count);
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				loadCount();
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NumericSerializers),
+					nameof(NumericSerializers.WriteUIntNullableMemberCount), typeof(BufferWriterBase), typeof(uint)));
+				il.Emit(OpCodes.Br, hasValuesVar != null ? countEnds : codeEnds);
+			}
+
+			// NullableItemsFormat.WriteCount(writer, (uint)coll.Count);
+			il.MarkLabel(hasValue);
+			il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+			loadCount();
+			il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NullableItemsFormat),
+				nameof(NullableItemsFormat.WriteCount), typeof(BufferWriterBase), typeof(uint)));
+
+			il.MarkLabel(countEnds);
+		}
+
+		/// <summary>
+		/// Writes one item of a collection of nullable structs, as a nullable struct member: <c>0x40</c> for null,
+		/// otherwise <c>0x00</c> then the struct.
+		/// </summary>
+		private static void WriteNullableStructItem(ILGenerator il, LocalBuilder itemVar)
+		{
+			var nullableType = itemVar.LocalType;
+			var structType = Nullable.GetUnderlyingType(nullableType);
+			var writeNull = il.DefineLabel();
+			var itemEnds = il.DefineLabel();
+
+			// if (item.HasValue)
+			il.LoadLocalAddress(itemVar);
+			il.Emit(OpCodes.Call,
+				// ReSharper disable once PossibleNullReferenceException
+				meth: nullableType.GetProperty(nameof(Nullable<int>.HasValue)).GetGetMethod());
+			il.Emit(OpCodes.Brfalse, writeNull);
+			{
+				// writer.Write((byte)0);
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				il.Emit(OpCodes.Ldc_I4_0);
+				il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(PrimitiveWriter), nameof(PrimitiveWriter.WriteValue), new[] { typeof(BufferWriterBase), typeof(byte) }));
+
+				// computed_function_name(writer, item.GetValueOrDefault(), encoding);
+				var valueTypeInfo = BoisTypeCache.GetRootTypeComputed(structType, false, true, ResolveBufferType(typeof(BufferWriterBase)));
+				il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+				il.LoadLocalAddress(itemVar);
+				il.Emit(OpCodes.Call, nullableType.GetMethod(nameof(Nullable<int>.GetValueOrDefault), Type.EmptyTypes));
+				il.Emit(OpCodes.Ldarg_2); // Encoding
+				il.Emit(OpCodes.Call, meth: valueTypeInfo.WriterMethod);
+				il.Emit(OpCodes.Br, itemEnds);
+			}
+
+			// PrimitiveWriter.WriteNullValue(writer);
+			il.MarkLabel(writeNull);
+			il.Emit(OpCodes.Ldarg_0); // BufferWriterBase
+			il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(PrimitiveWriter),
+				nameof(PrimitiveWriter.WriteNullValue), typeof(BufferWriterBase)));
+
+			il.MarkLabel(itemEnds);
+		}
+
+		/// <summary>
+		/// Reads the count of a collection of nullable structs, leaving it on the stack as <c>uint?</c>.
+		/// </summary>
+		private static void ReadNullableItemsCount(ILGenerator il, LocalBuilder hasItemsVar)
+		{
+			// NullableItemsFormat.ReadCount(reader, out hasItems);
+			il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+			il.Emit(OpCodes.Ldloca, hasItemsVar);
+			il.Emit(OpCodes.Call, GetGenericWriterMethod(typeof(NullableItemsFormat),
+				nameof(NullableItemsFormat.ReadCount), typeof(BufferReaderBase), typeof(bool)));
+		}
+
+		/// <summary>
+		/// Reads one item of a collection of nullable structs, leaving it on the stack. Null when the data has no item
+		/// bytes (<paramref name="hasItemsVar"/> is false) or the item is <c>0x40</c>, otherwise the struct.
+		/// </summary>
+		private static void ReadNullableStructItem(ILGenerator il, Type nullableType, LocalBuilder hasItemsVar)
+		{
+			var structType = Nullable.GetUnderlyingType(nullableType);
+			var readNull = il.DefineLabel();
+			var itemEnds = il.DefineLabel();
+			var valueTypeInfo = BoisTypeCache.GetRootTypeComputed(structType, true, false, ResolveBufferType(typeof(BufferReaderBase)));
+
+			// if (hasItems && reader.ReadByte() != NumericSerializers.FlagIsNull)
+			il.Emit(OpCodes.Ldloc, hasItemsVar);
+			il.Emit(OpCodes.Brfalse, readNull);
+			il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+			il.Emit(OpCodes.Call,
+				meth: GetGenericWriterMethod(typeof(PrimitiveReader), nameof(PrimitiveReader.ReadByte), new[] { typeof(BufferReaderBase) }));
+			il.Emit(OpCodes.Ldc_I4_S, NumericSerializers.FlagIsNull);
+			il.Emit(OpCodes.Beq, readNull);
+			{
+				// new T?(computed_function_name(reader, encoding))
+				il.Emit(OpCodes.Ldarg_0); // BufferReaderBase
+				il.Emit(OpCodes.Ldarg_1); // Encoding
+				il.Emit(OpCodes.Call, meth: valueTypeInfo.ReaderMethod);
+				il.Emit(OpCodes.Newobj, nullableType.GetConstructor(new[] { structType }));
+				il.Emit(OpCodes.Br, itemEnds);
+			}
+
+			// default(T?)
+			il.MarkLabel(readNull);
+			var nullValue = il.DeclareLocal(nullableType);
+			il.LoadLocalAddress(nullValue);
+			il.Emit(OpCodes.Initobj, nullableType);
+			il.LoadLocalValue(nullValue);
+
+			il.MarkLabel(itemEnds);
 		}
 
 		#endregion

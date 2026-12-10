@@ -1,6 +1,7 @@
 #nullable enable
 using Salar.BinaryBuffers;
 using Salar.Bois.Serializers;
+using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.CompilerServices;
@@ -108,6 +109,36 @@ public static class BoisVersioned
 	}
 
 	/// <summary>
+	/// Reads the size prefix of a versioned base class's block and returns the position where the block ends.
+	/// </summary>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public static long ReadBlockEnd<TReader>(ref TReader reader, string typeName)
+		where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+			, allows ref struct
+#endif
+	{
+		return VersionedReader.ReadBlockEnd(ref reader, typeName);
+	}
+
+	/// <summary>
+	/// Fails with a clear message when the caller's reader can't tell its position, which versioned types need. Its own
+	/// method, so the generated code has no exception handling.
+	/// </summary>
+	[MethodImpl(MethodImplOptions.NoInlining)]
+	public static void CheckPosition(BufferReaderBase reader, string typeName)
+	{
+		try
+		{
+			_ = reader.Position;
+		}
+		catch (Exception ex) when (ex is NotSupportedException || ex is NotImplementedException)
+		{
+			throw VersionedReader.NoPosition(ex, typeName);
+		}
+	}
+
+	/// <summary>
 	/// Skips a string, byte array, Uri or Version without creating it.
 	/// </summary>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -118,6 +149,19 @@ public static class BoisVersioned
 #endif
 	{
 		VersionedReader.SkipBytes(ref reader);
+	}
+
+	/// <summary>
+	/// Skips a list, set or array whose items are all <paramref name="itemSize"/> bytes, in one jump.
+	/// </summary>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public static void SkipFixedItems<TReader>(ref TReader reader, int itemSize)
+		where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+			, allows ref struct
+#endif
+	{
+		VersionedReader.SkipFixedItems(ref reader, itemSize);
 	}
 
 	/// <summary>

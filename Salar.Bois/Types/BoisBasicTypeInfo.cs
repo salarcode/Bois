@@ -23,6 +23,12 @@ namespace Salar.Bois.Types
 
 		public bool IsNullable;
 
+		/// <summary>
+		/// Whether a root of this type contains a versioned type: 0 not worked out yet, 1 no, 2 yes.
+		/// Read and set only by <see cref="BoisTypeCache.ContainsVersioned(Type, BoisBasicTypeInfo)"/>.
+		/// </summary>
+		public int ContainsVersionedState;
+
 		public override string ToString()
 		{
 			return $"{KnownType} {BareType}";

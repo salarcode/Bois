@@ -38,6 +38,14 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         DiagnosticSeverity.Error,
         isEnabledByDefault: true);
 
+    private static readonly DiagnosticDescriptor UnreachableMember = new(
+        "BOISGEN004",
+        "BOIS generator can't reach a member",
+        "{0}",
+        "Salar.Bois.Generator",
+        DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     public void Initialize(GeneratorInitializationContext context)
     {
         context.RegisterForSyntaxNotifications(static () => new SyntaxReceiver());
@@ -79,9 +87,11 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
         // versioned contract errors are reported once per type, however many methods use it
         var checkedVersionedTypes = new HashSet<string>(StringComparer.Ordinal);
+        // and so are members the generated code can't reach
+        var reportedMembers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var group in groups)
         {
-            var source = EmitContainingType(context.Compilation, group.Key.ContainingType, group.Value.ToImmutableArray(), context.ReportDiagnostic, checkedVersionedTypes);
+            var source = EmitContainingType(context.Compilation, group.Key.ContainingType, group.Key.FileName, group.Value.ToImmutableArray(), context.ReportDiagnostic, checkedVersionedTypes, reportedMembers);
             if (!string.IsNullOrWhiteSpace(source))
                 context.AddSource(group.Key.FileName + "-generated.cs", SourceText.From(source, Encoding.UTF8));
         }
@@ -135,14 +145,18 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         return true;
     }
 
-    private static string EmitContainingType(Compilation compilation, INamedTypeSymbol containingType, ImmutableArray<GenerationMethod> methods, Action<Diagnostic> report, HashSet<string> checkedVersionedTypes)
+    private static string EmitContainingType(Compilation compilation, INamedTypeSymbol containingType, string fileName, ImmutableArray<GenerationMethod> methods, Action<Diagnostic> report, HashSet<string> checkedVersionedTypes, HashSet<string> reportedMembers)
     {
-        var emitter = new ContainingTypeEmitter(compilation, containingType, report, checkedVersionedTypes);
+        var emitter = new ContainingTypeEmitter(compilation, containingType, fileName, report, checkedVersionedTypes, reportedMembers);
         return emitter.Emit(methods);
     }
 
     private static bool IsPartial(INamedTypeSymbol type)
         => type.DeclaringSyntaxReferences.Any(static x => x.GetSyntax() is TypeDeclarationSyntax t && t.Modifiers.Any(SyntaxKind.PartialKeyword));
+
+    /// <summary>A member with its containing type, so members of different types with the same name get different keys.</summary>
+    private static readonly SymbolDisplayFormat MemberKeyFormat =
+        SymbolDisplayFormat.FullyQualifiedFormat.AddMemberOptions(SymbolDisplayMemberOptions.IncludeContainingType);
 
     private static bool IsStream(ITypeSymbol type)
         => type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::System.IO.Stream";
@@ -430,13 +444,31 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         private readonly ITypeSymbol? _dataTableType;
         private readonly ITypeSymbol? _dataSetType;
         private readonly HashSet<string> _checkedVersionedTypes;
+        private readonly HashSet<string> _reportedMembers;
+        private readonly string _accessorClassName;
+        private readonly bool _hasUnsafeAccessor;
+        private readonly bool _hasGenericUnsafeAccessor;
 
-        public ContainingTypeEmitter(Compilation compilation, INamedTypeSymbol containingType, Action<Diagnostic> report, HashSet<string> checkedVersionedTypes)
+        /// <summary>The accessors of members the generated code can't reach directly, by key: the name to call.</summary>
+        private readonly Dictionary<string, string> _accessorNames = new(StringComparer.Ordinal);
+        private readonly List<string> _accessorLines = [];
+
+        /// <summary>Accessors of members of generic types, one class per generic type definition.</summary>
+        private readonly Dictionary<string, GenericAccessorClass> _genericAccessorClasses = new(StringComparer.Ordinal);
+
+        public ContainingTypeEmitter(Compilation compilation, INamedTypeSymbol containingType, string fileName, Action<Diagnostic> report, HashSet<string> checkedVersionedTypes, HashSet<string> reportedMembers)
         {
             _compilation = compilation;
             _containingType = containingType;
             _report = report;
             _checkedVersionedTypes = checkedVersionedTypes;
+            _reportedMembers = reportedMembers;
+            // each generated file is a part of the containing type, so its accessors get their own class
+            _accessorClassName = "BoisAccessors_" + fileName;
+            _hasUnsafeAccessor = compilation.GetTypeByMetadataName("System.Runtime.CompilerServices.UnsafeAccessorAttribute") is not null;
+            // .NET 8 has no UnsafeAccessor support for members of generic types, .NET 9 added it
+            _hasGenericUnsafeAccessor = _hasUnsafeAccessor &&
+                                        compilation.GetSpecialType(SpecialType.System_Object).ContainingAssembly.Identity.Version.Major >= 9;
             _nullableType = compilation.GetTypeByMetadataName("System.Nullable`1");
             _collectionType = compilation.GetTypeByMetadataName("System.Collections.Generic.ICollection`1");
             _dictionaryType = compilation.GetTypeByMetadataName("System.Collections.Generic.IDictionary`2");
@@ -486,13 +518,27 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line();
             }
 
+            EmitAccessors(builder);
+
             for (var i = 0; i < containingTypes.Length; i++)
             {
                 builder.Unindent();
                 builder.Line("}");
             }
-            return builder.ToString();
+
+            var source = builder.ToString();
+            if (UsesNullableStructKeys)
+            {
+                // the user's own type has a nullable struct dictionary key, which the nullable context warns about
+                const string nullableLine = "#nullable enable";
+                var index = source.IndexOf(nullableLine, StringComparison.Ordinal) + nullableLine.Length;
+                source = source.Insert(index, "\n#pragma warning disable CS8714 // a Dictionary key of a nullable struct type");
+            }
+            return source;
         }
+
+        /// <summary>The generated code has a dictionary whose keys are a nullable struct.</summary>
+        public bool UsesNullableStructKeys { get; set; }
 
         private void EmitMethod(CodeBuilder builder, GenerationMethod method)
         {
@@ -546,7 +592,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             /// <summary>The types whose code is being emitted now, whether inline or as a function.</summary>
             private readonly HashSet<string> _inlining = new(StringComparer.Ordinal);
 
-            /// <summary>The root has versioned types, so streams need the writer and reader that support them.</summary>
+            /// <summary>
+            /// The root has versioned types, so streams need the writer and reader that support them, and a caller's
+            /// reader is checked for a position.
+            /// </summary>
             private bool _versionedStreams;
 
             public MethodEmitter(ContainingTypeEmitter owner, GenerationMethod method)
@@ -584,6 +633,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     else
                     {
                         EmitReaderSourceSetup(builder);
+                        // the caller's reader must know its position to read versioned types
+                        if (_versionedStreams && IsCallerReader)
+                            builder.Line($"BoisVersioned.CheckPosition(reader, {Literal(ContractTypeName(_method.RootType))});");
                         if (!TryEmitRead(_method.RootType, builder, out error, setupEncoding: true))
                         {
                             _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
@@ -935,6 +987,11 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private bool IsVersionedStreamWriter
                 => _versionedStreams && ((WriterSignature)_method.Signature).OutputKind == WriterOutputKind.Stream;
 
+            /// <summary>The caller gives a <c>BufferReaderBase</c>, whose Position may not work.</summary>
+            private bool IsCallerReader
+                => _method.Signature is ReaderSignature { InputKind: ReaderInputKind.BufferReader } signature &&
+                   IsBufferReader(_method.Method.Parameters[signature.SourceParameterIndex].Type);
+
             private string WriteRefMethodName => $"Write_Ref_{_method.Method.Name}";
 
             private const string AggressiveInliningAttribute = "[MethodImpl(MethodImplOptions.AggressiveInlining)]";
@@ -1130,10 +1187,18 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                         EmitWriteNullAndReturn(builder, expression);
                     builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, {members.Length}u);");
                 }
+                else if (members.Any(static x => x.Access.Read is not null))
+                {
+                    // a struct's accessors take it by ref, so it must be a variable
+                    var copy = $"copy{_id++}";
+                    builder.Line($"var {copy} = {expression};");
+                    expression = copy;
+                }
 
+                var instanceType = _owner.LocalFunctionType(type);
                 foreach (var member in members)
                 {
-                    if (!EmitWriteMember(member, builder, out error, expression))
+                    if (!EmitWriteMember(member, builder, out error, expression, instanceType))
                         return false;
                 }
 
@@ -1174,18 +1239,52 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (setupEncoding && emitEncodingSetup)
                     EmitReaderEncodingSetup(builder);
                 builder.Line($"var instance = {creationExpression};");
+                var instanceType = _owner.LocalFunctionType(type);
                 foreach (var member in members)
                 {
-                    if (!EmitReadMember(member, builder, out error))
+                    if (!EmitReadMemberInto(member, "instance", builder, out error, instanceType))
                         return false;
                 }
                 builder.Line("return instance;");
                 return true;
             }
 
-            private bool EmitWriteMember(MemberModel member, CodeBuilder builder, out string error, string ownerExpression = "value")
+            /// <summary>
+            /// The member on the instance. With <paramref name="instanceType"/>, a member declared on a base class is
+            /// reached through a cast to that class, so a derived member that hides it with <c>new</c> is not used instead.
+            /// The upcast costs nothing at run time.
+            /// </summary>
+            private string MemberAccess(MemberModel member, string instanceExpression, ITypeSymbol? instanceType)
             {
-                var access =$"{ownerExpression}.{Escape(member.Symbol.Name)}";
+                var name = Escape(member.Symbol.Name);
+                var declaringType = member.Symbol.ContainingType;
+                if (instanceType is null || declaringType is null || SymbolEqualityComparer.Default.Equals(declaringType, instanceType))
+                    return $"{instanceExpression}.{name}";
+
+                return $"(({TypeName(declaringType)}){instanceExpression}).{name}";
+            }
+
+            /// <summary>A call to a member's accessor. A struct is passed by ref.</summary>
+            private static string AccessorCall(MemberModel member, string accessor, string instanceExpression, string? value = null)
+                => $"{accessor}({(member.Access.ByRef ? "ref " : string.Empty)}{instanceExpression}{(value is null ? string.Empty : ", " + value)})";
+
+            /// <summary>A member the target framework gives no way to reach. The error is reported on the member.</summary>
+            private static bool EmitUnreachableMember(MemberModel member, CodeBuilder builder, out string error)
+            {
+                builder.Line($"throw new global::System.NotSupportedException({Literal(member.Access.Unreachable!)});");
+                error = string.Empty;
+                return true;
+            }
+
+            /// <param name="instanceType">The type of the owner expression, see <see cref="MemberAccess"/>.</param>
+            private bool EmitWriteMember(MemberModel member, CodeBuilder builder, out string error, string ownerExpression = "value", ITypeSymbol? instanceType = null)
+            {
+                if (member.Access.Unreachable is not null)
+                    return EmitUnreachableMember(member, builder, out error);
+
+                var access = member.Access.Read is { } getter
+                    ? AccessorCall(member, getter, ownerExpression)
+                    : MemberAccess(member, ownerExpression, instanceType);
                 if (_owner.TryGetBasicType(member.Type, out var basicType))
                 {
                     builder.Line(_owner.GetWriteStatement(member.Type, basicType, access));
@@ -1218,6 +1317,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     return false;
                 }
 
+                if (_owner.IsNullableValueType(type))
+                    return EmitWriteNullableStruct(type, expression, builder, out error);
+
                 if (ShouldUseNestedFunction(type))
                 {
                     EmitWriteNestedComplexFunctionCall(type, expression, builder);
@@ -1248,6 +1350,27 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 return true;
             }
 
+            /// <summary>
+            /// A nullable struct, as the runtime serializer writes it: 0x40 when null, otherwise a 0 byte, then the struct.
+            /// </summary>
+            private bool EmitWriteNullableStruct(ITypeSymbol type, string expression, CodeBuilder builder, out string error)
+            {
+                var local = $"nullable{_id++}";
+                builder.Line($"if ({expression} is {{ }} {local})");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line("writer.Write((byte)0);");
+                if (!EmitWriteNestedComplex(_owner.LocalFunctionType(type), local, builder, out error))
+                    return false;
+                builder.Unindent();
+                builder.Line("}");
+                builder.Line("else");
+                builder.Indent();
+                builder.Line("BoisPrimitiveWriters.WriteNullValue(ref writer);");
+                builder.Unindent();
+                return true;
+            }
+
             private void EmitWriteNestedComplexFunctionCall(ITypeSymbol type, string expression, CodeBuilder builder)
             {
                 if (_owner.IsExplicitStruct(type))
@@ -1271,12 +1394,31 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("}");
             }
 
-            private bool EmitReadMember(MemberModel member, CodeBuilder builder, out string error)
-                => EmitReadMemberInto(member, "instance", builder, out error);
-
-            private bool EmitReadMemberInto(MemberModel member, string instanceExpression, CodeBuilder builder, out string error)
+            /// <param name="instanceType">The type of the instance expression, see <see cref="MemberAccess"/>.</param>
+            private bool EmitReadMemberInto(MemberModel member, string instanceExpression, CodeBuilder builder, out string error, ITypeSymbol? instanceType = null)
             {
-                var target =$"{instanceExpression}.{Escape(member.Symbol.Name)}";
+                if (member.Access.Unreachable is not null)
+                    return EmitUnreachableMember(member, builder, out error);
+
+                if (member.Access.Write is not { } setter)
+                    return EmitReadValueInto(member, MemberAccess(member, instanceExpression, instanceType), builder, out error);
+
+                // a field the accessor returns by ref is set like a variable
+                if (member.Access.WriteIsRef)
+                    return EmitReadValueInto(member, AccessorCall(member, setter, instanceExpression), builder, out error);
+
+                // a setter is called with the value, read into a local first
+                var local = $"set{_id++}";
+                builder.Line($"{TypeName(member.Type)} {local} = default!;");
+                if (!EmitReadValueInto(member, local, builder, out error))
+                    return false;
+                builder.Line(AccessorCall(member, setter, instanceExpression, local) + ";");
+                return true;
+            }
+
+            /// <summary>Reads a member's value into <paramref name="target"/>, which can be assigned.</summary>
+            private bool EmitReadValueInto(MemberModel member, string target, CodeBuilder builder, out string error)
+            {
                 if (_owner.TryGetBasicType(member.Type, out var basicType))
                 {
                     builder.Line($"{target} = {_owner.GetReadExpression(member.Type, basicType)};");
@@ -1331,6 +1473,23 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 {
                     error = _owner.UnsupportedTypeError(type);
                     return false;
+                }
+
+                if (_owner.IsNullableValueType(type))
+                {
+                    // a nullable struct: 0x40 when null, otherwise a 0 byte, then the struct
+                    builder.Line("if (reader.ReadByte() == 0b01000000)");
+                    builder.Indent();
+                    builder.Line($"{target} = null;");
+                    builder.Unindent();
+                    builder.Line("else");
+                    builder.Line("{");
+                    builder.Indent();
+                    if (!EmitReadNestedComplex(_owner.LocalFunctionType(type), target, localName, builder, out error))
+                        return false;
+                    builder.Unindent();
+                    builder.Line("}");
+                    return true;
                 }
 
                 if (ShouldUseNestedFunction(type))
@@ -1414,9 +1573,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 }
 
                 builder.Line($"var {localName} = {creationExpression};");
+                var instanceType = _owner.LocalFunctionType(type);
                 foreach (var member in members)
                 {
-                    if (!EmitReadMemberInto(member, localName, builder, out error))
+                    if (!EmitReadMemberInto(member, localName, builder, out error, instanceType))
                         return false;
                 }
                 builder.Line($"{target} = {localName};");
@@ -1436,38 +1596,46 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             // Mirrors the runtime serializer's WriteVersionedObject, ReadVersionedObject and VersionedSkipper, so both
             // serializers write the same bytes and read each other's data.
 
-            private void EmitSlotComment(ITypeSymbol type, ImmutableArray<SlotModel> slots, CodeBuilder builder)
+            private static void EmitSlotComment(LevelModel level, CodeBuilder builder)
             {
-                foreach (var line in _owner.DescribeVersioned(type, slots).Split('\n'))
+                foreach (var line in VersionedContractRules.Describe(level.Shared).Split('\n'))
                     builder.Line("// " + line);
             }
 
             /// <summary>
             /// The byte size, then slots 1..N in slot order. N is the highest slot that is a member, so reserved slots at
-            /// the end are not written.
+            /// the end are not written. A versioned base class is written first, as its own block inside this one.
             /// </summary>
             private bool EmitWriteVersionedObject(
                 ITypeSymbol type, CodeBuilder builder, out string error, bool suppressNullCheck, string expression)
             {
-                if (!_owner.TryGetVersionedSlots(type, out var slots, out error))
+                if (!_owner.TryGetVersionedLevel(type, out var level, out error))
                     return false;
 
-                EmitSlotComment(type, slots, builder);
+                EmitSlotComment(level, builder);
                 if (!_owner.IsExplicitStruct(type) && !suppressNullCheck)
                     EmitWriteNullAndReturn(builder, expression);
 
+                return EmitWriteVersionedLevel(level, type, builder, out error, expression);
+            }
+
+            /// <summary>
+            /// One versioned class of the hierarchy: its block with the size prefix, its base class's block, then its own slots.
+            /// </summary>
+            /// <param name="type">The type of <paramref name="expression"/>, the versioned type being written.</param>
+            private bool EmitWriteVersionedLevel(LevelModel level, ITypeSymbol type, CodeBuilder builder, out string error, string expression)
+            {
                 var start = $"start{_id++}";
                 builder.Line($"var {start} = BoisVersioned.Begin(ref writer);");
 
-                var lastMember = slots.Length - 1;
-                while (slots[lastMember].Member is null)
-                    lastMember--;
+                if (level.Base is not null && !EmitWriteVersionedLevel(level.Base, type, builder, out error, expression))
+                    return false;
 
-                for (var i = 0; i <= lastMember; i++)
+                for (var i = 0; i < level.WrittenSlotCount; i++)
                 {
-                    var slot = slots[i];
+                    var slot = level.Slots[i];
                     var ok = slot.Member is not null
-                        ? EmitWriteMember(slot.Member, builder, out error, expression)
+                        ? EmitWriteMember(slot.Member, builder, out error, expression, type)
                         : EmitWriteReservedSlot(slot.ReservedType!, builder, out error);
                     if (!ok)
                         return false;
@@ -1547,7 +1715,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             /// </summary>
             private bool EmitReadVersionedInto(ITypeSymbol type, string target, CodeBuilder builder, out string error)
             {
-                if (!_owner.TryGetVersionedSlots(type, out var slots, out error) ||
+                if (!_owner.TryGetVersionedLevel(type, out var level, out error) ||
                     !_owner.TryGetCreationExpression(type, out var creation, out error))
                     return false;
 
@@ -1559,28 +1727,18 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 var value = $"value{id}";
                 var instance = $"obj{id}";
                 var end = $"end{id}";
-                var skipRest = $"SkipRest{id}";
 
-                EmitSlotComment(type, slots, builder);
+                EmitSlotComment(level, builder);
                 var allowNull = isStruct ? "false" : "true";
-                builder.Line($"var {format} = BoisVersioned.ReadPrefix(ref reader, {slots.Length}, {allowNull}, {typeName}, out var {value});");
+                builder.Line($"var {format} = BoisVersioned.ReadPrefix(ref reader, {level.FlatSlots.Length}, {allowNull}, {typeName}, out var {value});");
                 builder.Line($"if ({format} == BoisVersioned.PrefixSize)");
                 builder.Line("{");
                 builder.Indent();
                 builder.Line($"var {instance} = {creation};");
                 builder.Line($"long {end} = (long)reader.Position + {value};");
-                foreach (var slot in slots)
-                {
-                    builder.Line($"if (reader.Position >= {end}) goto {skipRest};");
-                    if (!EmitReadSlot(slot, instance, builder, out error))
-                        return false;
-                }
+                if (!EmitReadVersionedLevel(level, type, instance, end, id, builder, out error))
+                    return false;
 
-                // slots from a newer version are jumped over
-                builder.Unindent();
-                builder.Line($"{skipRest}:");
-                builder.Indent();
-                builder.Line($"if (reader.Position != {end}) BoisVersioned.SkipTo(ref reader, {end}, {typeName});");
                 builder.Line($"{target} = {instance};");
                 builder.Unindent();
                 builder.Line("}");
@@ -1609,15 +1767,59 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             }
 
             /// <summary>
-            /// Data in today's format: member i is slot i, and the count says how many there are.
+            /// The slots of one versioned class, up to <paramref name="end"/>. A versioned base class's block comes
+            /// first, read the same way up to its own end. Its prefix must be a size.
+            /// </summary>
+            /// <param name="type">The type of <paramref name="instance"/>, the versioned type being read.</param>
+            private bool EmitReadVersionedLevel(LevelModel level, ITypeSymbol type, string instance, string end, int id, CodeBuilder builder, out string error)
+            {
+                var skipRest = $"SkipRest{id}";
+                if (level.Base is not null)
+                {
+                    var baseId = _id++;
+                    var baseEnd = $"end{baseId}";
+                    builder.Line($"if (reader.Position >= {end}) goto {skipRest};");
+                    builder.Line("{");
+                    builder.Indent();
+                    builder.Line($"long {baseEnd} = BoisVersioned.ReadBlockEnd(ref reader, {Literal(level.Base.TypeName)});");
+                    var ok = EmitReadVersionedLevel(level.Base, type, instance, baseEnd, baseId, builder, out error);
+                    builder.Unindent();
+                    builder.Line("}");
+                    if (!ok)
+                        return false;
+                }
+
+                foreach (var slot in level.Slots)
+                {
+                    builder.Line($"if (reader.Position >= {end}) goto {skipRest};");
+                    if (!EmitReadSlot(slot, type, instance, builder, out error))
+                        return false;
+                }
+
+                // slots from a newer version are jumped over. A class with no slots and no base has no goto, so no label
+                if (level.Base is not null || level.Slots.Length > 0)
+                {
+                    builder.Unindent();
+                    builder.Line($"{skipRest}:");
+                    builder.Indent();
+                }
+                builder.Line($"if (reader.Position != {end}) BoisVersioned.SkipTo(ref reader, {end}, {Literal(level.TypeName)});");
+                error = string.Empty;
+                return true;
+            }
+
+            /// <summary>
+            /// Data in today's format: member i is slot i, and the count says how many there are. With versioned base
+            /// classes, the type's own slots come first, then each base class's.
             /// </summary>
             private bool TryEmitReadLegacy(ITypeSymbol type, CodeBuilder builder, out string error)
             {
                 using var scope = Inlining(type);
-                if (!_owner.TryGetVersionedSlots(type, out var slots, out error) ||
+                if (!_owner.TryGetVersionedLevel(type, out var level, out error) ||
                     !_owner.TryGetCreationExpression(type, out var creation, out error))
                     return false;
 
+                var slots = level.FlatSlots;
                 builder.Line($"var instance = {creation};");
                 for (var i = 0; i < slots.Length; i++)
                 {
@@ -1625,7 +1827,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     builder.Indent();
                     builder.Line("return instance;");
                     builder.Unindent();
-                    if (!EmitReadSlot(slots[i], "instance", builder, out error))
+                    if (!EmitReadSlot(slots[i], type, "instance", builder, out error))
                         return false;
                 }
 
@@ -1637,12 +1839,12 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             /// One slot in its own block, so the locals of different slots don't clash. A member is read into the
             /// instance, a reserved slot is skipped by its type.
             /// </summary>
-            private bool EmitReadSlot(SlotModel slot, string instance, CodeBuilder builder, out string error)
+            private bool EmitReadSlot(SlotModel slot, ITypeSymbol type, string instance, CodeBuilder builder, out string error)
             {
                 builder.Line("{");
                 builder.Indent();
                 var ok = slot.Member is not null
-                    ? EmitReadMemberInto(slot.Member, instance, builder, out error)
+                    ? EmitReadMemberInto(slot.Member, instance, builder, out error, type)
                     : TryEmitSkip(slot.ReservedType!, member: true, builder, out error);
                 builder.Unindent();
                 builder.Line("}");
@@ -1677,6 +1879,13 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (_owner.IsEnum(type))
                 {
                     builder.Line($"_ = {_owner.GetEnumReadExpression(type)};");
+                    return true;
+                }
+
+                var itemSize = FixedItemSize(type);
+                if (itemSize > 0)
+                {
+                    builder.Line($"BoisVersioned.SkipFixedItems(ref reader, {itemSize});");
                     return true;
                 }
 
@@ -1743,12 +1952,38 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             }
 
             /// <summary>
+            /// The byte size of every item of a list, set or array whose items all take the same bytes, so it is jumped
+            /// over at once. 0 for other types.
+            /// </summary>
+            private int FixedItemSize(ITypeSymbol type)
+            {
+                if (type is IArrayTypeSymbol arrayType)
+                    return _owner.GetFixedSize(arrayType.ElementType);
+
+                if (!_owner.TryGetDictionaryInfo(type, out _) && _owner.TryGetCollectionInfo(type, out var collectionInfo))
+                    return _owner.GetFixedSize(collectionInfo.ElementType);
+
+                return 0;
+            }
+
+            /// <summary>
             /// A count (null for a null collection), then that many items, or keys and values.
             /// </summary>
             private bool EmitSkipItems(CodeBuilder builder, out string error, ITypeSymbol first, ITypeSymbol? second = null)
             {
-                builder.Line("var count = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
-                builder.Line("if (count is null)");
+                // items, or values, that are a nullable struct have their own count, which tells whether item bytes follow.
+                // With nullable struct keys, every key and value follows.
+                var nullableKeys = second is not null && _owner.IsNullableComplex(first);
+                if (nullableKeys)
+                    _owner.UsesNullableStructKeys = true;
+                var nullableItems = !nullableKeys && _owner.IsNullableComplex(second ?? first);
+                builder.Line(nullableKeys
+                    ? "var count = BoisNullableItems.ReadKeyedCount(ref reader);"
+                    : nullableItems
+                        ? "var count = BoisNullableItems.ReadCount(ref reader, out var hasItems);"
+                        : "var count = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                // a list of nullable structs whose items are all null has no item bytes
+                builder.Line(nullableItems && second is null ? "if (count is null || !hasItems)" : "if (count is null)");
                 builder.Indent();
                 builder.Line("return;");
                 builder.Unindent();
@@ -1756,8 +1991,23 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("for (var i = 0; i < itemCount; i++)");
                 builder.Line("{");
                 builder.Indent();
-                var ok = TryEmitSkip(first, member: false, builder, out error) &&
-                         (second is null || TryEmitSkip(second, member: false, builder, out error));
+                var ok = TryEmitSkip(first, member: false, builder, out error);
+                if (ok && second is not null)
+                {
+                    // a dictionary of nullable structs whose values are all null has only its keys
+                    if (nullableItems)
+                    {
+                        builder.Line("if (hasItems)");
+                        builder.Line("{");
+                        builder.Indent();
+                    }
+                    ok = TryEmitSkip(second, member: false, builder, out error);
+                    if (nullableItems)
+                    {
+                        builder.Unindent();
+                        builder.Line("}");
+                    }
+                }
                 builder.Unindent();
                 builder.Line("}");
                 return ok;
@@ -1768,9 +2018,12 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             /// </summary>
             private bool EmitSkipVersioned(ITypeSymbol type, CodeBuilder builder, out string error)
             {
-                if (!_owner.TryGetVersionedSlots(type, out var slots, out error))
+                if (!_owner.TryGetVersionedLevel(type, out var level, out error))
                     return false;
 
+                // versioned data is jumped over by its size, base class blocks included. These slots are only for data
+                // written before the type became versioned, in that data's member order.
+                var slots = level.FlatSlots;
                 var allowNull = _owner.IsExplicitStruct(type) ? "false" : "true";
                 builder.Line($"var count = BoisVersioned.SkipVersioned(ref reader, {slots.Length}, {allowNull}, {Literal(ContractTypeName(type))});");
                 for (var i = 0; i < slots.Length; i++)
@@ -1792,7 +2045,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private void EmitReadNestedArray(IArrayTypeSymbol arrayType, string target, string localName, CodeBuilder builder)
             {
                 var countName = localName + "Count";
-                builder.Line($"var {countName} = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var {countName} = {ReadCountExpression(arrayType.ElementType, out var hasItems)};");
                 builder.Line($"if ({countName} is null)");
                 builder.Indent();
                 builder.Line($"{target} = null!;");
@@ -1800,7 +2053,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("else");
                 builder.Line("{");
                 builder.Indent();
-                EmitArrayReadLoop(arrayType, localName, countName + ".Value", builder);
+                EmitArrayReadLoop(arrayType, localName, countName + ".Value", builder, hasItems);
                 builder.Line($"{target} = {localName};");
                 builder.Unindent();
                 builder.Line("}");
@@ -1810,13 +2063,13 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             /// Emits the array allocation and the element loop. The count comes from untrusted data, so it is
             /// validated before allocating.
             /// </summary>
-            private void EmitArrayReadLoop(IArrayTypeSymbol arrayType, string localName, string countExpression, CodeBuilder builder)
+            private void EmitArrayReadLoop(IArrayTypeSymbol arrayType, string localName, string countExpression, CodeBuilder builder, string? hasItems)
             {
                 builder.Line($"var {localName} = new {TypeName(arrayType.ElementType)}[BoisPrimitiveReaders.CheckedCount(ref reader, {countExpression})];");
                 builder.Line($"for (var i = 0; i < {localName}.Length; i++)");
                 builder.Line("{");
                 builder.Indent();
-                builder.Line($"{localName}[i] = {GetReadValueExpression(arrayType.ElementType)};");
+                builder.Line($"{localName}[i] = {GetReadItemExpression(arrayType.ElementType, hasItems)};");
                 builder.Unindent();
                 builder.Line("}");
             }
@@ -1824,7 +2077,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private void EmitReadNestedCollection(CollectionInfo collectionInfo, string target, string localName, CodeBuilder builder)
             {
                 var countName = localName + "Count";
-                builder.Line($"var {countName} = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var {countName} = {ReadCountExpression(collectionInfo.ElementType, out var hasItems)};");
                 builder.Line($"if ({countName} is null)");
                 builder.Indent();
                 builder.Line($"{target} = null!;");
@@ -1833,7 +2086,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("{");
                 builder.Indent();
                 builder.Line($"var {localName} = {GetCreationExpressionOrThrow(collectionInfo.Type)};");
-                EmitReadIntoCollectionBody(collectionInfo, localName, countName + ".Value", builder);
+                EmitReadIntoCollectionBody(collectionInfo, localName, countName + ".Value", builder, hasItems);
                 builder.Line($"{target} = {localName};");
                 builder.Unindent();
                 builder.Line("}");
@@ -1842,7 +2095,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private void EmitReadNestedDictionary(DictionaryInfo dictionaryInfo, string target, string localName, CodeBuilder builder)
             {
                 var countName = localName + "Count";
-                builder.Line($"var {countName} = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var {countName} = {ReadDictionaryCountExpression(dictionaryInfo, out var hasItems)};");
                 builder.Line($"if ({countName} is null)");
                 builder.Indent();
                 builder.Line($"{target} = null!;");
@@ -1851,7 +2104,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("{");
                 builder.Indent();
                 builder.Line($"var {localName} = {GetCreationExpressionOrThrow(dictionaryInfo.Type)};");
-                EmitReadIntoDictionaryBody(dictionaryInfo, localName, countName + ".Value", builder);
+                EmitReadIntoDictionaryBody(dictionaryInfo, localName, countName + ".Value", builder, hasItems);
                 builder.Line($"{target} = {localName};");
                 builder.Unindent();
                 builder.Line("}");
@@ -1900,13 +2153,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     builder.Line("{");
                     builder.Indent();
                 }
-                builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, (uint){expression}.Length);");
-                builder.Line($"foreach (var item in {expression})");
-                builder.Line("{");
-                builder.Indent();
-                builder.Line(GetWriteElementStatement(arrayType.ElementType, "item"));
-                builder.Unindent();
-                builder.Line("}");
+                EmitWriteCountAndItems(expression, $"(uint){expression}.Length", null, arrayType.ElementType, builder);
                 if (!suppressNullCheck)
                 {
                     builder.Unindent();
@@ -1918,14 +2165,14 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             private bool EmitReadArray(IArrayTypeSymbol arrayType, CodeBuilder builder, out string error, bool setupEncoding = false, bool emitEncodingSetup = true)
             {
-                builder.Line("var itemCount = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var itemCount = {ReadCountExpression(arrayType.ElementType, out var hasItems)};");
                 builder.Line("if (itemCount is null)");
                 builder.Indent();
                 builder.Line("return null!;");
                 builder.Unindent();
                 if (setupEncoding && emitEncodingSetup)
                     EmitReaderEncodingSetup(builder);
-                EmitArrayReadLoop(arrayType, "items", "itemCount.Value", builder);
+                EmitArrayReadLoop(arrayType, "items", "itemCount.Value", builder, hasItems);
                 builder.Line("return items;");
                 error = string.Empty;
                 return true;
@@ -1948,13 +2195,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     builder.Line("{");
                     builder.Indent();
                 }
-                builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, (uint){expression}.Count);");
-                builder.Line($"foreach (var item in {expression})");
-                builder.Line("{");
-                builder.Indent();
-                builder.Line(GetWriteElementStatement(collectionInfo.ElementType, "item"));
-                builder.Unindent();
-                builder.Line("}");
+                EmitWriteCountAndItems(expression, $"(uint){expression}.Count", null, collectionInfo.ElementType, builder);
                 if (!suppressNullCheck)
                 {
                     builder.Unindent();
@@ -1968,7 +2209,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 if (!_owner.TryGetCreationExpression(type, out var create, out error))
                     return false;
-                builder.Line("var itemCount = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var itemCount = {ReadCountExpression(collectionInfo.ElementType, out var hasItems)};");
                 builder.Line("if (itemCount is null)");
                 builder.Indent();
                 builder.Line("return null!;");
@@ -1976,7 +2217,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (setupEncoding && emitEncodingSetup)
                     EmitReaderEncodingSetup(builder);
                 builder.Line($"var items = {create};");
-                EmitReadIntoCollectionBody(collectionInfo, "items", "itemCount.Value", builder);
+                EmitReadIntoCollectionBody(collectionInfo, "items", "itemCount.Value", builder, hasItems);
                 builder.Line("return items;");
                 error = string.Empty;
                 return true;
@@ -1984,16 +2225,16 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             private void EmitReadIntoCollection(CollectionInfo collectionInfo, string target, CodeBuilder builder)
             {
-                builder.Line("var itemCount = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var itemCount = {ReadCountExpression(collectionInfo.ElementType, out var hasItems)};");
                 builder.Line("if (itemCount is not null)");
                 builder.Line("{");
                 builder.Indent();
-                EmitReadIntoCollectionBody(collectionInfo, target, "itemCount.Value", builder);
+                EmitReadIntoCollectionBody(collectionInfo, target, "itemCount.Value", builder, hasItems);
                 builder.Unindent();
                 builder.Line("}");
             }
 
-            private void EmitReadIntoCollectionBody(CollectionInfo collectionInfo, string target, string countExpression, CodeBuilder builder)
+            private void EmitReadIntoCollectionBody(CollectionInfo collectionInfo, string target, string countExpression, CodeBuilder builder, string? hasItems)
             {
                 // the count is untrusted and items might take no space in the data (empty structs)
                 builder.Line($"BoisPrimitiveReaders.CheckedCount(ref reader, {countExpression});");
@@ -2001,7 +2242,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line($"for (var i = 0; i < {countExpression}; i++)");
                 builder.Line("{");
                 builder.Indent();
-                builder.Line($"{target}.Add({GetReadValueExpression(collectionInfo.ElementType)});");
+                builder.Line($"{target}.Add({GetReadItemExpression(collectionInfo.ElementType, hasItems)});");
                 builder.Unindent();
                 builder.Line("}");
             }
@@ -2023,14 +2264,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     builder.Line("{");
                     builder.Indent();
                 }
-                builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, (uint){expression}.Count);");
-                builder.Line($"foreach (var item in {expression})");
-                builder.Line("{");
-                builder.Indent();
-                builder.Line(GetWriteElementStatement(dictionaryInfo.KeyType, "item.Key"));
-                builder.Line(GetWriteElementStatement(dictionaryInfo.ValueType, "item.Value"));
-                builder.Unindent();
-                builder.Line("}");
+                EmitWriteCountAndItems(expression, $"(uint){expression}.Count", dictionaryInfo.KeyType, dictionaryInfo.ValueType, builder);
                 if (!suppressNullCheck)
                 {
                     builder.Unindent();
@@ -2040,11 +2274,100 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 return true;
             }
 
+            /// <summary>
+            /// The count, then the items, or keys and values when <paramref name="keyType"/> is given. Items, or values,
+            /// that are a nullable struct that is not a basic type use their own count when one has a value, and each is
+            /// written as a nullable struct member. When none has a value, today's bytes are written: the count, and
+            /// for a dictionary its keys.
+            /// </summary>
+            private void EmitWriteCountAndItems(string expression, string count, ITypeSymbol? keyType, ITypeSymbol itemType, CodeBuilder builder)
+            {
+                var item = keyType is null ? "item" : "item.Value";
+                if (keyType is not null && _owner.IsNullableComplex(keyType))
+                {
+                    _owner.UsesNullableStructKeys = true;
+                    // nullable struct keys always have a value: every entry in the new format, key and value
+                    builder.Line($"BoisNullableItems.WriteKeyedCount(ref writer, {count});");
+                    builder.Line($"foreach (var item in {expression})");
+                    builder.Line("{");
+                    builder.Indent();
+                    builder.Line(NullableItemStatement(keyType, "item.Key"));
+                    builder.Line(_owner.IsNullableComplex(itemType) ? NullableItemStatement(itemType, item) : GetWriteElementStatement(itemType, item));
+                    builder.Unindent();
+                    builder.Line("}");
+                    return;
+                }
+
+                if (!_owner.IsNullableComplex(itemType))
+                {
+                    builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, {count});");
+                    EmitWriteItemsLoop(expression, keyType, builder, GetWriteElementStatement(itemType, item));
+                    return;
+                }
+
+                var anyValue = $"anyValue{_id++}";
+                builder.Line($"var {anyValue} = false;");
+                builder.Line($"foreach (var item in {expression})");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line($"if ({item}.HasValue)");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line($"{anyValue} = true;");
+                builder.Line("break;");
+                builder.Unindent();
+                builder.Line("}");
+                builder.Unindent();
+                builder.Line("}");
+
+                // every item is null: today's count and no item bytes. A dictionary still writes its keys.
+                builder.Line($"if (!{anyValue})");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line($"BoisNumericSerializers.WriteUIntNullableMemberCount(ref writer, {count});");
+                if (keyType is not null)
+                {
+                    builder.Line($"foreach (var item in {expression})");
+                    builder.Indent();
+                    builder.Line(GetWriteElementStatement(keyType, "item.Key"));
+                    builder.Unindent();
+                }
+                builder.Unindent();
+                builder.Line("}");
+                builder.Line("else");
+                builder.Line("{");
+                builder.Indent();
+                builder.Line($"BoisNullableItems.WriteCount(ref writer, {count});");
+                EmitWriteItemsLoop(expression, keyType, builder, NullableItemStatement(itemType, item));
+                builder.Unindent();
+                builder.Line("}");
+            }
+
+            /// <summary>A nullable struct item, value or key, as a nullable struct member: 0x40 when null, otherwise a 0 byte, then the struct.</summary>
+            private string NullableItemStatement(ITypeSymbol type, string expression)
+            {
+                var local = $"nullable{_id++}";
+                return $"if ({expression} is {{ }} {local}) {{ writer.Write((byte)0); {EnsureWriteFunction(type)}(ref writer, {local}, encoding); }} " +
+                       "else BoisPrimitiveWriters.WriteNullValue(ref writer);";
+            }
+
+            private void EmitWriteItemsLoop(string expression, ITypeSymbol? keyType, CodeBuilder builder, string itemStatement)
+            {
+                builder.Line($"foreach (var item in {expression})");
+                builder.Line("{");
+                builder.Indent();
+                if (keyType is not null)
+                    builder.Line(GetWriteElementStatement(keyType, "item.Key"));
+                builder.Line(itemStatement);
+                builder.Unindent();
+                builder.Line("}");
+            }
+
             private bool EmitReadDictionary(ITypeSymbol type, DictionaryInfo dictionaryInfo, CodeBuilder builder, out string error, bool setupEncoding = false, bool emitEncodingSetup = true)
             {
                 if (!_owner.TryGetCreationExpression(type, out var create, out error))
                     return false;
-                builder.Line("var itemCount = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var itemCount = {ReadDictionaryCountExpression(dictionaryInfo, out var hasItems)};");
                 builder.Line("if (itemCount is null)");
                 builder.Indent();
                 builder.Line("return null!;");
@@ -2052,7 +2375,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (setupEncoding && emitEncodingSetup)
                     EmitReaderEncodingSetup(builder);
                 builder.Line($"var items = {create};");
-                EmitReadIntoDictionaryBody(dictionaryInfo, "items", "itemCount.Value", builder);
+                EmitReadIntoDictionaryBody(dictionaryInfo, "items", "itemCount.Value", builder, hasItems);
                 builder.Line("return items;");
                 error = string.Empty;
                 return true;
@@ -2060,22 +2383,31 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             private void EmitReadIntoDictionary(DictionaryInfo dictionaryInfo, string target, CodeBuilder builder)
             {
-                builder.Line("var itemCount = BoisNumericSerializers.ReadVarUInt32Nullable(ref reader);");
+                builder.Line($"var itemCount = {ReadDictionaryCountExpression(dictionaryInfo, out var hasItems)};");
                 builder.Line("if (itemCount is not null)");
                 builder.Line("{");
                 builder.Indent();
-                EmitReadIntoDictionaryBody(dictionaryInfo, target, "itemCount.Value", builder);
+                EmitReadIntoDictionaryBody(dictionaryInfo, target, "itemCount.Value", builder, hasItems);
                 builder.Unindent();
                 builder.Line("}");
             }
 
-            private void EmitReadIntoDictionaryBody(DictionaryInfo dictionaryInfo, string target, string countExpression, CodeBuilder builder)
+            private void EmitReadIntoDictionaryBody(DictionaryInfo dictionaryInfo, string target, string countExpression, CodeBuilder builder, string? hasItems)
             {
                 builder.Line($"for (var i = 0; i < {countExpression}; i++)");
                 builder.Line("{");
                 builder.Indent();
-                builder.Line($"var key = {GetReadValueExpression(dictionaryInfo.KeyType)};");
-                builder.Line($"var value = {GetReadValueExpression(dictionaryInfo.ValueType)};");
+                if (_owner.IsNullableComplex(dictionaryInfo.KeyType))
+                {
+                    // a nullable struct key: a 0 byte, then the struct. It can't be null.
+                    builder.Line("BoisNullableItems.ReadKeyPrefix(ref reader);");
+                    builder.Line($"var key = ({TypeName(dictionaryInfo.KeyType)}){EnsureReadFunction(dictionaryInfo.KeyType)}(ref reader, encoding);");
+                }
+                else
+                {
+                    builder.Line($"var key = {GetReadValueExpression(dictionaryInfo.KeyType)};");
+                }
+                builder.Line($"var value = {GetReadItemExpression(dictionaryInfo.ValueType, hasItems)};");
                 builder.Line($"{target}.Add(key, value);");
                 builder.Unindent();
                 builder.Line("}");
@@ -2163,6 +2495,50 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (_owner.IsEnum(type))
                     return _owner.GetEnumWriteStatement(type, expression);
                 return $"{EnsureWriteFunction(type)}(ref writer, {expression}, encoding);";
+            }
+
+            /// <summary>
+            /// Reads the count of a list, set, array or dictionary. Items, or values, that are a nullable struct that is not
+            /// a basic type have their own count, which tells whether item bytes follow: <paramref name="hasItems"/> names
+            /// that flag, null for other items.
+            /// </summary>
+            private string ReadCountExpression(ITypeSymbol itemType, out string? hasItems)
+            {
+                if (!_owner.IsNullableComplex(itemType))
+                {
+                    hasItems = null;
+                    return "BoisNumericSerializers.ReadVarUInt32Nullable(ref reader)";
+                }
+
+                hasItems = $"hasItems{_id++}";
+                return $"BoisNullableItems.ReadCount(ref reader, out var {hasItems})";
+            }
+
+            /// <summary>
+            /// <see cref="ReadCountExpression"/> for a dictionary. With nullable struct keys every key and value follows,
+            /// so <paramref name="hasItems"/> is <c>true</c> for nullable struct values.
+            /// </summary>
+            private string ReadDictionaryCountExpression(DictionaryInfo dictionaryInfo, out string? hasItems)
+            {
+                if (!_owner.IsNullableComplex(dictionaryInfo.KeyType))
+                    return ReadCountExpression(dictionaryInfo.ValueType, out hasItems);
+
+                _owner.UsesNullableStructKeys = true;
+                hasItems = _owner.IsNullableComplex(dictionaryInfo.ValueType) ? "true" : null;
+                return "BoisNullableItems.ReadKeyedCount(ref reader)";
+            }
+
+            /// <summary>
+            /// Reads an item, or a value, of a collection. See <see cref="ReadCountExpression"/>: an item that is a nullable
+            /// struct is null when the data has no item bytes or the item is 0x40, otherwise a 0 byte then the struct.
+            /// </summary>
+            private string GetReadItemExpression(ITypeSymbol type, string? hasItems)
+            {
+                if (hasItems is null)
+                    return GetReadValueExpression(type);
+
+                var condition = hasItems == "true" ? string.Empty : $"!{hasItems} || ";
+                return $"{condition}reader.ReadByte() == 0b01000000 ? null : ({TypeName(type)}){EnsureReadFunction(type)}(ref reader, encoding)";
             }
 
             private string GetReadValueExpression(ITypeSymbol type)
@@ -2275,13 +2651,13 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
             if (options.Versioned)
             {
-                if (!TryGetVersionedSlots(type, options, out var slots, out error))
+                if (!TryGetVersionedLevel(type, options, out var level, out error))
                 {
                     members = ImmutableArray<MemberModel>.Empty;
                     return false;
                 }
 
-                members = slots.Where(static slot => slot.Member is not null).Select(static slot => slot.Member!).ToImmutableArray();
+                members = level.FlatSlots.Where(static slot => slot.Member is not null).Select(static slot => slot.Member!).ToImmutableArray();
                 return true;
             }
 
@@ -2293,40 +2669,267 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 return false;
             }
 
-            foreach (var symbol in EnumerateMembers(type, readFields, readProps))
+            // fields first, then properties, as the runtime serializer inserts them
+            foreach (var symbol in ListRuntimeMembers(type, readFields, readProps))
             {
-                if (symbol is IFieldSymbol field)
-                {
-                    if (field.IsStatic || field.DeclaredAccessibility != Accessibility.Public || field.IsReadOnly)
-                        continue;
-                    var (included, index) = ReadMemberOptions(field);
-                    if (!included)
-                        continue;
-                    Insert(ordered, new MemberModel(field, field.Type, index));
+                var (included, index) = ReadMemberOptions(symbol);
+                if (!included)
                     continue;
-                }
-
-                if (symbol is IPropertySymbol property)
-                {
-                    if (property.IsStatic ||
-                        property.DeclaredAccessibility != Accessibility.Public ||
-                        property.IsIndexer ||
-                        property.GetMethod is null ||
-                        property.GetMethod.DeclaredAccessibility != Accessibility.Public)
-                        continue;
-
-                    if (property.SetMethod is not null && property.SetMethod.DeclaredAccessibility == Accessibility.Public)
-                    {
-                        var (included, index) = ReadMemberOptions(property);
-                        if (!included)
-                            continue;
-                        Insert(ordered, new MemberModel(property, property.Type, index));
-                    }
-                }
+                var memberType = symbol is IFieldSymbol field ? field.Type : ((IPropertySymbol)symbol).Type;
+                Insert(ordered, new MemberModel(symbol, memberType, index) { Access = GetAccessors(symbol) });
             }
 
             members = ordered.ToImmutableArray();
             return true;
+        }
+
+        /// <summary>
+        /// The members the runtime serializer lists with reflection: <c>GetFields(Public | Instance)</c>, then
+        /// <c>GetProperties(Public | Instance)</c> where <c>CanWrite</c>. Both list the type's own members first, then
+        /// each base class's, in declaration order. Hidden fields stay listed. A property hides a base class property
+        /// with the same name and type. Reflection doesn't see the private accessors of a base class's property.
+        /// </summary>
+        private static List<ISymbol> ListRuntimeMembers(ITypeSymbol type, bool readFields, bool readProps)
+        {
+            var levels = new List<INamedTypeSymbol>();
+            for (var current = type as INamedTypeSymbol;
+                 current is not null && current.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType);
+                 current = current.BaseType)
+                levels.Add(current);
+
+            var members = new List<ISymbol>();
+            if (readFields)
+            {
+                foreach (var level in levels)
+                {
+                    foreach (var field in level.GetMembers().OfType<IFieldSymbol>())
+                    {
+                        if (field.IsStatic || field.IsConst || field.IsImplicitlyDeclared || field.DeclaredAccessibility != Accessibility.Public)
+                            continue;
+                        // a named tuple element is the same field as its ItemN
+                        if (field.CorrespondingTupleField is { } tupleField && !SymbolEqualityComparer.Default.Equals(tupleField, field))
+                            continue;
+                        members.Add(field);
+                    }
+                }
+            }
+
+            if (readProps)
+            {
+                var seen = new List<IPropertySymbol>();
+                for (var i = 0; i < levels.Count; i++)
+                {
+                    foreach (var property in levels[i].GetMembers().OfType<IPropertySymbol>())
+                    {
+                        if (property.IsStatic || property.IsIndexer || property.ExplicitInterfaceImplementations.Length > 0)
+                            continue;
+
+                        var getter = SeenAccessor(property.GetMethod, inherited: i > 0);
+                        var setter = SeenAccessor(property.SetMethod, inherited: i > 0);
+                        // a base class property with only private accessors is not seen, and hides nothing
+                        if (getter is null && setter is null)
+                            continue;
+                        if (seen.Any(x => x.Name == property.Name && SymbolEqualityComparer.Default.Equals(x.Type, property.Type)))
+                            continue;
+                        seen.Add(property);
+
+                        // a set-only property is skipped; the runtime serializer can't build a writer for it
+                        if (property.GetMethod is null)
+                            continue;
+
+                        if (setter is not null &&
+                            (getter?.DeclaredAccessibility == Accessibility.Public || setter.DeclaredAccessibility == Accessibility.Public))
+                            members.Add(property);
+                    }
+                }
+            }
+
+            return members;
+        }
+
+        private static IMethodSymbol? SeenAccessor(IMethodSymbol? accessor, bool inherited)
+            => inherited && accessor?.DeclaredAccessibility == Accessibility.Private ? null : accessor;
+
+        private bool IsAccessible(ISymbol symbol) => _compilation.IsSymbolAccessibleWithin(symbol, _containingType);
+
+        /// <summary>
+        /// How the generated code reads and sets a member: directly, or through an <c>UnsafeAccessor</c> when the getter,
+        /// the setter or the field can't be used from the generated class (a non-public or init-only accessor, a
+        /// readonly field). Reports the member when there is no way.
+        /// </summary>
+        private MemberAccessors GetAccessors(ISymbol symbol)
+        {
+            var byRef = symbol.ContainingType.IsValueType;
+            string? read = null, write = null;
+            bool readOk = true, writeOk = true, writeIsRef = false;
+            string part;
+
+            if (symbol is IFieldSymbol field)
+            {
+                var accessible = IsAccessible(field);
+                if (accessible && !field.IsReadOnly)
+                    return MemberAccessors.Direct;
+
+                part = field.IsReadOnly ? "readonly field" : "field";
+                write = AddAccessor(field, AccessorKind.Field);
+                writeOk = write is not null;
+                writeIsRef = true;
+                if (!accessible)
+                {
+                    read = write;
+                    readOk = writeOk;
+                }
+            }
+            else
+            {
+                var property = (IPropertySymbol)symbol;
+                var getter = property.GetMethod;
+                var setter = property.SetMethod!;
+                var getDirect = getter is not null && IsAccessible(getter);
+                var setDirect = IsAccessible(setter) && !setter.IsInitOnly;
+                if (getDirect && setDirect)
+                    return MemberAccessors.Direct;
+
+                part = !getDirect ? "getter" : setter.IsInitOnly ? "init-only setter" : "setter";
+                if (!getDirect)
+                {
+                    read = getter is null ? null : AddAccessor(property, AccessorKind.Get);
+                    readOk = read is not null;
+                }
+                if (!setDirect)
+                {
+                    write = AddAccessor(property, AccessorKind.Set);
+                    writeOk = write is not null;
+                }
+            }
+
+            string? unreachable = null;
+            if (!readOk || !writeOk)
+            {
+                unreachable = $"Member '{ContractTypeName(symbol.ContainingType)}.{symbol.Name}' is serialized by BoisSerializer, " +
+                              $"but the generated code can't reach its {part} on this target framework. " +
+                              "Make it public or exclude it with [BoisMember(false)].";
+                if (_reportedMembers.Add(symbol.OriginalDefinition.ToDisplayString(MemberKeyFormat)))
+                {
+                    var location = symbol.Locations.FirstOrDefault(static x => x.IsInSource) ?? _containingType.Locations.FirstOrDefault();
+                    _report(Diagnostic.Create(UnreachableMember, location, unreachable));
+                }
+            }
+
+            return new MemberAccessors(read, write, writeIsRef, byRef, unreachable);
+        }
+
+        /// <summary>
+        /// Adds an <c>UnsafeAccessor</c> for the getter, the setter or the field of a member, and gives the name to call.
+        /// Null when the target framework has no way: no <c>UnsafeAccessorAttribute</c> (before .NET 8), or a member
+        /// of a generic type (before .NET 9).
+        /// </summary>
+        private string? AddAccessor(ISymbol member, AccessorKind kind)
+        {
+            var declaringType = member.ContainingType;
+            // accessors in a generic class must match the target's type parameters, so a generic containing type can't have them
+            if (!_hasUnsafeAccessor || IsGenericChain(_containingType) || !IsAccessible(declaringType))
+                return null;
+
+            var generic = IsGenericChain(declaringType);
+            if (generic && !_hasGenericUnsafeAccessor)
+                return null;
+
+            // a member of a generic type is reached through a generic class with the type's type parameters
+            var definition = generic ? member.OriginalDefinition : member;
+            var className = _accessorClassName;
+            var lines = _accessorLines;
+            if (generic)
+            {
+                var definitionType = declaringType.OriginalDefinition;
+                var classKey = TypeKey(definitionType);
+                if (!_genericAccessorClasses.TryGetValue(classKey, out var accessorClass))
+                {
+                    var parameters = ChainTypeArguments(definitionType).Select(static x => x.Name).ToList();
+                    if (parameters.Distinct(StringComparer.Ordinal).Count() != parameters.Count)
+                        return null;
+                    accessorClass = new GenericAccessorClass($"G{_genericAccessorClasses.Count}", string.Join(", ", parameters), []);
+                    _genericAccessorClasses.Add(classKey, accessorClass);
+                }
+
+                var typeArguments = string.Join(", ", ChainTypeArguments(declaringType).Select(static x => x.ToDisplayString(QualifiedTypeFormat)));
+                className += $".{accessorClass.Name}<{typeArguments}>";
+                lines = accessorClass.Lines;
+            }
+
+            var key = kind + ":" + definition.ToDisplayString(MemberKeyFormat);
+            if (!_accessorNames.TryGetValue(key, out var name))
+            {
+                name = $"{kind}{_accessorNames.Count}_{member.Name}";
+                _accessorNames.Add(key, name);
+
+                var ownerType = definition.ContainingType;
+                var instance = $"{(ownerType.IsValueType ? "ref " : string.Empty)}{ownerType.ToDisplayString(QualifiedTypeFormat)} instance";
+                if (definition is IFieldSymbol field)
+                {
+                    lines.Add($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = {Literal(field.MetadataName)})]");
+                    lines.Add($"internal static extern ref {field.Type.ToDisplayString(QualifiedTypeFormat)} {name}({instance});");
+                }
+                else
+                {
+                    var property = (IPropertySymbol)definition;
+                    var propertyType = property.Type.ToDisplayString(QualifiedTypeFormat);
+                    var accessor = kind == AccessorKind.Get ? property.GetMethod! : property.SetMethod!;
+                    lines.Add($"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = {Literal(accessor.MetadataName)})]");
+                    lines.Add(kind == AccessorKind.Get
+                        ? $"internal static extern {propertyType} {name}({instance});"
+                        : $"internal static extern void {name}({instance}, {propertyType} value);");
+                }
+            }
+
+            return $"{className}.{name}";
+        }
+
+        private static bool IsGenericChain(INamedTypeSymbol type)
+        {
+            for (var current = type; current is not null; current = current.ContainingType)
+            {
+                if (current.TypeArguments.Length > 0)
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>The type arguments of a type and the types it is nested in, outermost first.</summary>
+        private static List<ITypeSymbol> ChainTypeArguments(INamedTypeSymbol type)
+        {
+            var chain = new List<INamedTypeSymbol>();
+            for (var current = type; current is not null; current = current.ContainingType)
+                chain.Add(current);
+            chain.Reverse();
+            return chain.SelectMany(static x => x.TypeArguments).ToList();
+        }
+
+        /// <summary>The accessors, in a class of their own inside the containing type.</summary>
+        private void EmitAccessors(CodeBuilder builder)
+        {
+            if (_accessorLines.Count == 0 && _genericAccessorClasses.Count == 0)
+                return;
+
+            builder.Line($"private static class {_accessorClassName}");
+            builder.Line("{");
+            builder.Indent();
+            foreach (var line in _accessorLines)
+                builder.Line(line);
+
+            foreach (var accessorClass in _genericAccessorClasses.Values)
+            {
+                builder.Line($"internal static class {accessorClass.Name}<{accessorClass.Parameters}>");
+                builder.Line("{");
+                builder.Indent();
+                foreach (var line in accessorClass.Lines)
+                    builder.Line(line);
+                builder.Unindent();
+                builder.Line("}");
+            }
+
+            builder.Unindent();
+            builder.Line("}");
         }
 
         private const string ReservedAttributeName = "Salar.Bois.CodeGen.BoisReservedAttribute";
@@ -2344,29 +2947,11 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             => type.WithNullableAnnotation(NullableAnnotation.NotAnnotated).ToDisplayString(ContractTypeNameFormat);
 
         /// <summary>
-        /// Every slot of a versioned type, in slot order: its member, or the type of its reservation.
+        /// The slots of a versioned type, in slot order, linked to the slots of its versioned base classes: each slot's
+        /// member, or the type of its reservation.
         /// </summary>
-        public bool TryGetVersionedSlots(ITypeSymbol type, out ImmutableArray<SlotModel> slots, out string error)
-            => TryGetVersionedSlots(type, ReadContractOptions(type), out slots, out error);
-
-        /// <summary>
-        /// The slot list as text, the same as <c>BoisContractInfo.Describe</c> of the runtime serializer.
-        /// </summary>
-        public string DescribeVersioned(ITypeSymbol type, ImmutableArray<SlotModel> slots)
-        {
-            var described = new VersionedSlot[slots.Length];
-            for (var i = 0; i < slots.Length; i++)
-            {
-                var slot = slots[i];
-                described[i] = slot.Member is not null
-                    ? new VersionedSlot(slot.Slot, new VersionedMember(
-                        slot.Member.Symbol.Name, ContractTypeName(slot.Member.Type), slot.Slot, false, true, null), null)
-                    : new VersionedSlot(slot.Slot, null, new VersionedReservation(
-                        slot.Slot, ContractTypeName(slot.ReservedType!), true, null));
-            }
-
-            return VersionedContractRules.Describe(ContractTypeName(type), described);
-        }
+        public bool TryGetVersionedLevel(ITypeSymbol type, out LevelModel level, out string error)
+            => TryGetVersionedLevel(type, ReadContractOptions(type), out level, out error);
 
         /// <summary>
         /// Whether the type, or anything it contains, is versioned. Such roots need the writer and reader that support it.
@@ -2406,49 +2991,105 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         /// <summary>
         /// Checks the versioned rules and reports each broken rule once.
         /// </summary>
-        private bool TryGetVersionedSlots(ITypeSymbol type, ContractOptions options, out ImmutableArray<SlotModel> slots, out string error)
+        private bool TryGetVersionedLevel(ITypeSymbol type, ContractOptions options, out LevelModel level, out string error)
         {
             if (!options.Versioned)
             {
-                slots = ImmutableArray<SlotModel>.Empty;
+                level = null!;
                 error = $"Type '{ContractTypeName(type)}' is not versioned.";
                 return false;
             }
 
+            // each class in the hierarchy has its own slots, read from the members declared on it
+            var chain = new List<VersionedClass>();
+            for (var current = type as INamedTypeSymbol;
+                 current is not null && current.SpecialType is not (SpecialType.System_Object or SpecialType.System_ValueType);
+                 current = current.BaseType)
+                chain.Add(ReadVersionedClass(current));
+
             var contract = options.Contract!;
-            var candidates = new List<VersionedMember>();
-            var propertyNames = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var symbol in EnumerateMembers(type, options.ReadFields, options.ReadProps))
+            var typeName = ContractTypeName(type);
+            var problems = new List<VersionedProblem>();
+            var built = VersionedContractRules.Build(typeName, chain, problems);
+            if (problems.Count > 0)
             {
-                if (symbol is IFieldSymbol field)
+                ReportVersionedProblems(type, problems, contract.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? type.Locations.FirstOrDefault());
+                error = $"Type '{typeName}' is not a valid versioned contract. See the BOISGEN003 errors.";
+                level = null!;
+                return false;
+            }
+
+            level = ToLevelModel(built);
+            error = string.Empty;
+            return true;
+        }
+
+        private static LevelModel ToLevelModel(VersionedLevel level)
+        {
+            var baseLevel = level.Base is null ? null : ToLevelModel(level.Base);
+
+            var slots = ImmutableArray.CreateBuilder<SlotModel>(level.Slots.Length);
+            foreach (var slot in level.Slots)
+            {
+                if (slot.Member?.Source is ISymbol symbol)
+                {
+                    var memberType = symbol is IFieldSymbol f ? f.Type : ((IPropertySymbol)symbol).Type;
+                    slots.Add(new SlotModel(slot.Slot, new MemberModel(symbol, memberType, slot.Slot), null));
+                }
+                else
+                {
+                    var reservation = (AttributeData)slot.Reservation!.Source!;
+                    slots.Add(new SlotModel(slot.Slot, null, (ITypeSymbol)reservation.ConstructorArguments[1].Value!));
+                }
+            }
+
+            var own = slots.ToImmutable();
+            var flat = baseLevel is null ? own : own.AddRange(baseLevel.FlatSlots);
+            return new LevelModel(level.TypeName, own, level.WrittenSlotCount, baseLevel, flat, level);
+        }
+
+        /// <summary>
+        /// The members and reservations declared on one class of a versioned type's hierarchy, read with that class's own
+        /// contract. An override belongs to the class that first declares the member, so it is not listed again.
+        /// </summary>
+        private VersionedClass ReadVersionedClass(INamedTypeSymbol type)
+        {
+            var options = ReadContractOptions(type);
+            var members = new List<VersionedMember>();
+            foreach (var symbol in type.GetMembers())
+            {
+                if (options.ReadFields && symbol is IFieldSymbol field)
                 {
                     if (field.IsStatic || field.IsConst || field.DeclaredAccessibility != Accessibility.Public || field.IsImplicitlyDeclared)
                         continue;
                     var (included, slot) = ReadMemberOptions(field);
-                    candidates.Add(new VersionedMember(field.Name, ContractTypeName(field.Type), slot, !included, canWrite: !field.IsReadOnly, field));
-                    continue;
+                    members.Add(new VersionedMember(field.Name, ContractTypeName(field.Type), slot, !included, canWrite: !field.IsReadOnly, field));
                 }
+            }
 
-                if (symbol is IPropertySymbol property)
+            foreach (var symbol in type.GetMembers())
+            {
+                if (options.ReadProps && symbol is IPropertySymbol property)
                 {
                     if (property.IsStatic ||
                         property.IsIndexer ||
+                        property.IsOverride ||
                         property.DeclaredAccessibility != Accessibility.Public ||
                         property.GetMethod is null ||
-                        property.GetMethod.DeclaredAccessibility != Accessibility.Public ||
-                        !propertyNames.Add(property.Name)) // an override is listed again by its base class
+                        property.GetMethod.DeclaredAccessibility != Accessibility.Public)
                         continue;
 
                     var (included, slot) = ReadMemberOptions(property);
                     var canWrite = property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
-                    candidates.Add(new VersionedMember(property.Name, ContractTypeName(property.Type), slot, !included, canWrite, property));
+                    members.Add(new VersionedMember(property.Name, ContractTypeName(property.Type), slot, !included, canWrite, property));
                 }
             }
 
+            // a reservation applies only to the class it is on
             var reservations = new List<VersionedReservation>();
-            for (var current = type as INamedTypeSymbol; current is not null && current.SpecialType != SpecialType.System_Object; current = current.BaseType)
+            if (options.Versioned)
             {
-                foreach (var attribute in current.GetAttributes())
+                foreach (var attribute in type.GetAttributes())
                 {
                     if (attribute.AttributeClass?.ToDisplayString() != ReservedAttributeName || attribute.ConstructorArguments.Length != 2)
                         continue;
@@ -2461,35 +3102,8 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 }
             }
 
-            var typeName = ContractTypeName(type);
-            var problems = new List<VersionedProblem>();
-            var built = VersionedContractRules.Build(typeName, candidates, reservations, problems);
-            if (problems.Count > 0)
-            {
-                ReportVersionedProblems(type, problems, contract.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? type.Locations.FirstOrDefault());
-                error = $"Type '{typeName}' is not a valid versioned contract. See the BOISGEN003 errors.";
-                slots = ImmutableArray<SlotModel>.Empty;
-                return false;
-            }
-
-            var ordered = ImmutableArray.CreateBuilder<SlotModel>(built.Length);
-            foreach (var slot in built)
-            {
-                if (slot.Member?.Source is ISymbol symbol)
-                {
-                    var memberType = symbol is IFieldSymbol f ? f.Type : ((IPropertySymbol)symbol).Type;
-                    ordered.Add(new SlotModel(slot.Slot, new MemberModel(symbol, memberType, slot.Slot), null));
-                }
-                else
-                {
-                    var reservation = (AttributeData)slot.Reservation!.Source!;
-                    ordered.Add(new SlotModel(slot.Slot, null, (ITypeSymbol)reservation.ConstructorArguments[1].Value!));
-                }
-            }
-
-            slots = ordered.ToImmutable();
-            error = string.Empty;
-            return true;
+            object? source = options.Versioned ? options.Contract : type;
+            return new VersionedClass(ContractTypeName(type), options.Versioned, members, reservations, source);
         }
 
         private static bool IsValidReservedType(ITypeSymbol? type)
@@ -2511,24 +3125,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     AttributeData attribute => attribute.ApplicationSyntaxReference?.GetSyntax().GetLocation(),
                     _ => typeLocation,
                 };
+                // a base class from another assembly has no source location
+                if (location is null || !location.IsInSource)
+                    location = typeLocation;
                 _report(Diagnostic.Create(InvalidVersionedContract, location, problem.Message));
-            }
-        }
-
-        private static IEnumerable<ISymbol> EnumerateMembers(ITypeSymbol type, bool includeFields, bool includeProperties)
-        {
-            for (var current = type as INamedTypeSymbol; current is not null; current = current.BaseType)
-            {
-                if (includeFields)
-                {
-                    foreach (var field in current.GetMembers().OfType<IFieldSymbol>())
-                        yield return field;
-                }
-                if (includeProperties)
-                {
-                    foreach (var property in current.GetMembers().OfType<IPropertySymbol>())
-                        yield return property;
-                }
             }
         }
 
@@ -2819,6 +3419,28 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         };
 
         /// <summary>
+        /// The bytes every value of the type takes, or 0 when it varies. The same types the runtime's VersionedSkipper
+        /// gives a FixedSize: other numbers are varints, and nullable values have a null marker.
+        /// </summary>
+        public int GetFixedSize(ITypeSymbol type)
+        {
+            if (TryGetBasicType(type, out var basicType))
+            {
+                return basicType switch
+                {
+                    BasicType.Bool or BasicType.Byte or BasicType.SByte => 1,
+                    BasicType.Char => 2,
+                    _ => 0
+                };
+            }
+
+            if (IsEnum(type) && !IsNullableValueType(type))
+                return (Bare(type) as INamedTypeSymbol)?.EnumUnderlyingType?.SpecialType is SpecialType.System_Byte or SpecialType.System_SByte ? 1 : 0;
+
+            return 0;
+        }
+
+        /// <summary>
         /// A removed enum member is written as its default: null when it was nullable.
         /// </summary>
         public string GetEnumDefaultWriteStatement(ITypeSymbol type)
@@ -2950,7 +3572,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         public bool IsNullable(ITypeSymbol type) => !Bare(type).IsValueType || IsNullableValueType(type);
         public bool IsNullableValueType(ITypeSymbol type) => type is INamedTypeSymbol named && Equal(named.OriginalDefinition, _nullableType);
         public ITypeSymbol StringType => _compilation.GetSpecialType(SpecialType.System_String);
-        private bool IsNullableComplex(ITypeSymbol type) => IsNullableValueType(type) && !TryGetBasicType(type, out _) && !IsEnum(type);
+        public bool IsNullableComplex(ITypeSymbol type) => IsNullableValueType(type) && !TryGetBasicType(type, out _) && !IsEnum(type);
         private ITypeSymbol Bare(ITypeSymbol type) => type is INamedTypeSymbol named && named.IsGenericType && named.ConstructedFrom.SpecialType == SpecialType.System_Nullable_T ? named.TypeArguments[0] : type;
         private bool EqualOrDerivedFrom(ITypeSymbol type, ITypeSymbol? baseType)
         {
@@ -2983,8 +3605,38 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
     private sealed record GenerationMethod(IMethodSymbol Method, INamedTypeSymbol ContainingType, OperationKind Operation, ITypeSymbol RootType, MethodSignature Signature);
     private sealed record LocalFunctionModel(FunctionKind Kind, ITypeSymbol Type, string Name);
-    private sealed record MemberModel(ISymbol Symbol, ITypeSymbol Type, int Index);
+    private sealed record MemberModel(ISymbol Symbol, ITypeSymbol Type, int Index)
+    {
+        /// <summary>Non-versioned types only: how the generated code reaches the member.</summary>
+        public MemberAccessors Access { get; init; } = MemberAccessors.Direct;
+    }
+
+    /// <summary>
+    /// The accessors the generated code calls for a member it can't use directly. <paramref name="Read"/> gets the
+    /// value, <paramref name="Write"/> sets it: a setter, or a field that is returned by ref when
+    /// <paramref name="WriteIsRef"/>. Null means direct access. A struct is passed by ref. <paramref name="Unreachable"/>
+    /// is the error when the target framework has no way to reach the member.
+    /// </summary>
+    private sealed record MemberAccessors(string? Read, string? Write, bool WriteIsRef, bool ByRef, string? Unreachable)
+    {
+        public static readonly MemberAccessors Direct = new(null, null, false, false, null);
+    }
+
+    private sealed record GenericAccessorClass(string Name, string Parameters, List<string> Lines);
     private sealed record SlotModel(int Slot, MemberModel? Member, ITypeSymbol? ReservedType);
+
+    /// <summary>
+    /// The slots of one versioned class in a hierarchy, the same as the shared <see cref="VersionedLevel"/>.
+    /// <paramref name="FlatSlots"/> is every slot of the hierarchy in the member order of data written before the
+    /// type became versioned: this class's slots, then its base class's.
+    /// </summary>
+    private sealed record LevelModel(
+        string TypeName,
+        ImmutableArray<SlotModel> Slots,
+        int WrittenSlotCount,
+        LevelModel? Base,
+        ImmutableArray<SlotModel> FlatSlots,
+        VersionedLevel Shared);
     private sealed record ContractOptions(AttributeData? Contract, bool ReadFields, bool ReadProps, bool Versioned, bool HasReservation);
     private sealed record CollectionInfo(ITypeSymbol Type, ITypeSymbol ElementType);
     private sealed record DictionaryInfo(ITypeSymbol Type, ITypeSymbol KeyType, ITypeSymbol ValueType);
@@ -2994,6 +3646,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
 
     private enum OperationKind { Reader, Writer }
     private enum FunctionKind { Reader, Writer, Legacy, Skip }
+    private enum AccessorKind { Get, Set, Field }
     private enum ReaderInputKind { Stream, BufferReader, ByteArray, ByteArraySegment, ReadOnlyByteSpan, ByteSpan }
     private enum WriterOutputKind { Stream, BufferWriter, ByteArray, ByteSpan }
 

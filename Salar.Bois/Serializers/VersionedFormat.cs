@@ -241,7 +241,8 @@ internal static class VersionedReader
     /// <list type="bullet">
     /// <item><see cref="PrefixNull"/>: null. Throws instead when <paramref name="allowNull"/> is false (structs).</item>
     /// <item><see cref="PrefixMemberCount"/>: data in today's format, <paramref name="value"/> is the member count.
-    /// Member i is slot i. Throws when the count is above <paramref name="slotCount"/>.</item>
+    /// Member i is slot i, counting the type's own slots first, then each versioned base class's slots. Throws when
+    /// the count is above <paramref name="slotCount"/>.</item>
     /// <item><see cref="PrefixSize"/>: versioned data, <paramref name="value"/> is the object's size in bytes.</item>
     /// </list>
     /// </summary>
@@ -285,12 +286,14 @@ internal static class VersionedReader
     }
 
     /// <summary>
-    /// Thrown by the generated reader of a versioned type when the reader can't tell its position.
+    /// Thrown by the generated reader of a versioned type when the reader can't tell its position: a
+    /// StreamBufferReader (<paramref name="inner"/> is null), or a caller's reader whose Position threw <paramref name="inner"/>.
     /// </summary>
-    internal static void ThrowNoPosition(string typeName)
-        => throw new NotSupportedException(
-            $"Versioned type '{typeName}' needs a reader that knows its position, and StreamBufferReader doesn't. " +
-            "Read from a byte[], a span, a Stream, or a reader whose Position works.");
+    internal static NotSupportedException NoPosition(Exception inner, string typeName)
+        => new NotSupportedException(
+            $"Versioned type '{typeName}' needs a reader that knows its position, and " +
+            (inner == null ? "StreamBufferReader doesn't. " : "this reader's Position failed. ") +
+            "Read from a byte[], a span, a Stream, or a reader whose Position works.", inner);
 
     /// <summary>
     /// The size of a versioned object, from its first prefix byte. Throws when the prefix is not a size.
@@ -313,6 +316,25 @@ internal static class VersionedReader
     }
 
     /// <summary>
+    /// Reads the size prefix of a versioned base class's block, inside its derived class's object, and returns the
+    /// position where the block ends. The block always has a size: a member count or null there is corrupt data.
+    /// </summary>
+    internal static long ReadBlockEnd<TReader>(ref TReader reader, string typeName)
+        where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+            , allows ref struct
+#endif
+    {
+        var first = reader.ReadByte();
+        if (first < VersionedFormat.ShortLengthFlag && first != VersionedFormat.LongLengthFlag)
+            throw new InvalidDataException(
+                $"Invalid data for '{typeName}': the block of this base class must start with its size, but the prefix is 0x{first:X2}.");
+
+        var length = ReadLength(ref reader, first, typeName);
+        return (long)reader.Position + length;
+    }
+
+    /// <summary>
     /// Skips a nullable length then that many bytes: string, byte[], Uri, Version. Never creates the value.
     /// </summary>
     internal static void SkipBytes<TReader>(ref TReader reader)
@@ -326,6 +348,27 @@ internal static class VersionedReader
             return;
 
         Skip(ref reader, PrimitiveReader.CheckedByteLength(ref reader, length.Value));
+    }
+
+    /// <summary>
+    /// Skips a nullable count then that many items of <paramref name="itemSize"/> bytes each, in one jump: lists, sets
+    /// and arrays of bool, byte, sbyte, char, or enums based on byte or sbyte.
+    /// </summary>
+    internal static void SkipFixedItems<TReader>(ref TReader reader, int itemSize)
+        where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+            , allows ref struct
+#endif
+    {
+        var count = NumericSerializers.ReadVarUInt32Nullable(ref reader);
+        if (count == null)
+            return;
+
+        var itemCount = PrimitiveReader.CheckedCount(ref reader, count.Value);
+        var length = (long)itemCount * itemSize;
+        if (length > int.MaxValue)
+            throw new InvalidDataException($"The declared item count {itemCount} is too large.");
+        Skip(ref reader, (int)length);
     }
 
     /// <summary>

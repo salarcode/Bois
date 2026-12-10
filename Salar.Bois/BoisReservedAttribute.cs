@@ -17,6 +17,9 @@ namespace Salar.Bois;
 /// <c>typeof(string)</c> or <c>typeof(Guid?)</c>. Use <c>typeof(BoisSkip.Contract)</c> when the removed member was a
 /// versioned object, so its class can be deleted.
 /// </para>
+/// <para>
+/// It applies only to the slots of the class it is on. Each versioned class in a hierarchy has its own slots.
+/// </para>
 /// </summary>
 [AttributeUsage(AttributeTargets.Class | AttributeTargets.Struct, AllowMultiple = true, Inherited = false)]
 public sealed class BoisReservedAttribute : Attribute

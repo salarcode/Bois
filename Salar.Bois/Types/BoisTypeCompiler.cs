@@ -232,7 +232,7 @@ namespace Salar.Bois.Types
 
 		private static void WriteRootObject(ILGenerator il, Type type, BoisComplexTypeInfo typeInfo)
 		{
-			if (typeInfo.VersionedSlots != null)
+			if (typeInfo.VersionedLevel != null)
 			{
 				// chosen here, while generating code, so normal types get exactly the code they always got
 				WriteVersionedObject(il, type, typeInfo);
@@ -257,6 +257,7 @@ namespace Salar.Bois.Types
 		/// <summary>
 		/// A versioned type ([BoisContract(Versioned = true)]): its byte size, then slots 1..N in slot order.
 		/// N is the highest slot that is a member, so reserved slots at the end are not written.
+		/// A versioned base class is written first, as its own block with its own size and slots, inside this one.
 		/// </summary>
 		private static void WriteVersionedObject(ILGenerator il, Type type, BoisComplexTypeInfo typeInfo)
 		{
@@ -275,17 +276,24 @@ namespace Salar.Bois.Types
 				il.MarkLabel(notNull);
 			}
 
+			WriteVersionedLevel(il, type, typeInfo.VersionedLevel);
+		}
+
+		/// <summary>
+		/// One versioned class of the hierarchy: its block with the size prefix, its base class's block, then its own slots.
+		/// </summary>
+		private static void WriteVersionedLevel(ILGenerator il, Type type, VersionedLevel level)
+		{
 			// CODE-FOR: var start = VersionedWriter.Begin(ref writer);
 			var start = il.DeclareLocal(typeof(int));
 			EmitVersionedWriterCall(il, nameof(VersionedWriter.Begin), null);
 			il.StoreLocal(start);
 
-			var slots = typeInfo.VersionedSlots;
-			var lastMember = slots.Length - 1;
-			while (lastMember >= 0 && slots[lastMember].Member == null)
-				lastMember--;
+			if (level.Base != null)
+				WriteVersionedLevel(il, type, level.Base);
 
-			for (var i = 0; i <= lastMember; i++)
+			var slots = level.Slots;
+			for (var i = 0; i < level.WrittenSlotCount; i++)
 			{
 				var slot = slots[i];
 				if (slot.Member != null)
@@ -382,7 +390,7 @@ namespace Salar.Bois.Types
 			var labelWriteCount = il.DefineLabel();
 			var labelEndOfCode = il.DefineLabel();
 
-			if (!type.IsValueType && !typeInfo.IsNullable)
+			if (!type.IsValueType)
 			{
 				il.LoadArgAuto(1, type); // instance
 				il.Emit(OpCodes.Brtrue_S, labelWriteCount);
@@ -974,7 +982,7 @@ namespace Salar.Bois.Types
 
 		private static void ReadRootObject(ILGenerator il, Type type, BoisComplexTypeInfo typeInfo)
 		{
-			if (typeInfo.VersionedSlots != null)
+			if (typeInfo.VersionedLevel != null)
 			{
 				// chosen here, while generating code, so normal types get exactly the code they always got
 				ReadVersionedObject(il, type, typeInfo);
@@ -1004,12 +1012,13 @@ namespace Salar.Bois.Types
 		/// switch (VersionedReader.ReadPrefix(ref reader, slotCount, allowNull, typeName, out var value))
 		/// {
 		///     case PrefixNull: return null;
-		///     case PrefixMemberCount:   // today's format, value is the member count, member i is slot i
-		///         if (value &lt; 1) break; read slot 1;
-		///         if (value &lt; 2) break; read slot 2; ...
+		///     case PrefixMemberCount:   // today's format, value is the member count, member i is flat slot i
+		///         if (value &lt; 1) break; read flat slot 1;
+		///         if (value &lt; 2) break; read flat slot 2; ...
 		///         break;
 		///     case PrefixSize:          // versioned, value is the object's size
 		///         var end = (long)reader.Position + value;
+		///         // with a versioned base class, its block comes first (see EmitReadVersionedLevel)
 		///         if (reader.Position &lt; end) read slot 1, and so on;
 		///         if (reader.Position != end) VersionedReader.SkipTo(ref reader, end, typeName);   // slots from a newer version
 		///         break;
@@ -1020,15 +1029,19 @@ namespace Salar.Bois.Types
 		private static void ReadVersionedObject(ILGenerator il, Type type, BoisComplexTypeInfo typeInfo)
 		{
 			var variableCache = new SharedVariables(il);
-			var slots = typeInfo.VersionedSlots;
+			var level = typeInfo.VersionedLevel;
+			var slots = level.FlatSlots;
 			var typeName = BoisContractInfo.TypeName(type);
 			var readerType = EmitGenerator.ResolveBufferType(typeof(BufferReaderBase));
 
 			if (readerType == typeof(Salar.BinaryBuffers.Compatibility.StreamBufferReader))
 			{
 				// it can't tell its position, which versioned data needs to find where each object ends
+				// CODE-FOR: throw VersionedReader.NoPosition(null, typeName);
+				il.Emit(OpCodes.Ldnull);
 				il.Emit(OpCodes.Ldstr, typeName);
-				il.Emit(OpCodes.Call, typeof(VersionedReader).GetMethod(nameof(VersionedReader.ThrowNoPosition), BindingFlags.Static | BindingFlags.NonPublic));
+				il.Emit(OpCodes.Call, typeof(VersionedReader).GetMethod(nameof(VersionedReader.NoPosition), BindingFlags.Static | BindingFlags.NonPublic));
+				il.Emit(OpCodes.Throw);
 				return;
 			}
 
@@ -1037,7 +1050,6 @@ namespace Salar.Bois.Types
 			var end = il.DeclareLocal(typeof(long));
 			var labelMemberCount = il.DefineLabel();
 			var labelSize = il.DefineLabel();
-			var labelSkipRest = il.DefineLabel();
 			var labelEnd = il.DefineLabel();
 
 			// CODE-FOR: format = VersionedReader.ReadPrefix(ref reader, slotCount, allowNull, typeName, out value);
@@ -1092,7 +1104,48 @@ namespace Salar.Bois.Types
 			il.Emit(OpCodes.Add);
 			il.StoreLocal(end);
 
-			foreach (var slot in slots)
+			EmitReadVersionedLevel(il, type, level, end, readerType, variableCache);
+
+			il.MarkLabel(labelEnd);
+		}
+
+		/// <summary>
+		/// The slots of one versioned class, up to <paramref name="end"/>. A versioned base class's block comes first:
+		/// <code>
+		/// if (reader.Position &lt; end)
+		/// {
+		///     var baseEnd = VersionedReader.ReadBlockEnd(ref reader, baseTypeName);   // must be a size
+		///     read the base class's slots up to baseEnd, the same way;
+		/// }
+		/// if (reader.Position &lt; end) read slot 1, and so on;
+		/// if (reader.Position != end) VersionedReader.SkipTo(ref reader, end, typeName);   // slots from a newer version
+		/// </code>
+		/// </summary>
+		private static void EmitReadVersionedLevel(ILGenerator il, Type type, VersionedLevel level, LocalBuilder end,
+			Type readerType, SharedVariables variableCache)
+		{
+			var labelSkipRest = il.DefineLabel();
+			var labelDone = il.DefineLabel();
+
+			if (level.Base != null)
+			{
+				// CODE-FOR: if (reader.Position >= end) goto skipRest;
+				EmitReaderPosition(il, readerType);
+				il.LoadLocalValue(end);
+				il.Emit(OpCodes.Bge, labelSkipRest);
+
+				// CODE-FOR: var baseEnd = VersionedReader.ReadBlockEnd(ref reader, baseTypeName);
+				var baseEnd = il.DeclareLocal(typeof(long));
+				il.Emit(OpCodes.Ldarg_0); // reader
+				il.Emit(OpCodes.Ldstr, level.Base.TypeName);
+				il.Emit(OpCodes.Call, EmitGenerator.GetGenericWriterMethod(typeof(VersionedReader),
+					nameof(VersionedReader.ReadBlockEnd), typeof(BufferReaderBase), typeof(string)));
+				il.StoreLocal(baseEnd);
+
+				EmitReadVersionedLevel(il, type, level.Base, baseEnd, readerType, variableCache);
+			}
+
+			foreach (var slot in level.Slots)
 			{
 				// CODE-FOR: if (reader.Position >= end) goto skipRest;
 				EmitReaderPosition(il, readerType);
@@ -1106,15 +1159,15 @@ namespace Salar.Bois.Types
 			il.MarkLabel(labelSkipRest);
 			EmitReaderPosition(il, readerType);
 			il.LoadLocalValue(end);
-			il.Emit(OpCodes.Beq, labelEnd);
+			il.Emit(OpCodes.Beq, labelDone);
 
 			il.Emit(OpCodes.Ldarg_0); // reader
 			il.LoadLocalValue(end);
-			il.Emit(OpCodes.Ldstr, typeName);
+			il.Emit(OpCodes.Ldstr, level.TypeName);
 			il.Emit(OpCodes.Call, EmitGenerator.GetGenericWriterMethod(typeof(VersionedReader),
 				nameof(VersionedReader.SkipTo), typeof(BufferReaderBase), typeof(long), typeof(string)));
 
-			il.MarkLabel(labelEnd);
+			il.MarkLabel(labelDone);
 		}
 
 		/// <summary>

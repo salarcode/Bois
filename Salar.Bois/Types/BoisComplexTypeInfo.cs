@@ -35,9 +35,10 @@ namespace Salar.Bois.Types
 		public MemberInfo[] Members;
 
 		/// <summary>
-		/// Slots 1..N of a versioned type (<c>[BoisContract(Versioned = true)]</c>). Null for other types.
-		/// For a versioned type, <see cref="Members"/> holds its members in slot order.
+		/// The slots of a versioned type (<c>[BoisContract(Versioned = true)]</c>), linked to the slots of its versioned
+		/// base classes. Null for other types. For a versioned type, <see cref="Members"/> holds its members in the
+		/// order of <see cref="VersionedLevel.FlatSlots"/>.
 		/// </summary>
-		public VersionedSlot[] VersionedSlots;
+		public VersionedLevel VersionedLevel;
 	}
 }

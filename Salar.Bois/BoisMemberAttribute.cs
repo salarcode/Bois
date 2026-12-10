@@ -20,6 +20,8 @@ namespace Salar.Bois
 		/// <para>
 		/// On a type that is not versioned, this is an ordering hint: the member is inserted at this position.
 		/// On a type with <c>[BoisContract(Versioned = true)]</c>, this is the member's permanent slot, starting at 1.
+		/// Each versioned class in a hierarchy numbers its own members, so a base class and a derived class can both
+		/// have a slot 1. An overridden member keeps the slot from the class that declares it first.
 		/// </para>
 		/// </summary>
 		public int Index { get; private set; }

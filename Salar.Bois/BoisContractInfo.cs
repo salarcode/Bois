@@ -43,7 +43,8 @@ public static class BoisContractInfo
 	/// <para>
 	/// For a versioned type (<c>[BoisContract(Versioned = true)]</c>) it lists every slot: the member or the
 	/// reservation, and its type. Snapshot-test this text for each versioned type, so a removed or reused slot
-	/// shows up as a change in review.
+	/// shows up as a change in review. Each versioned class numbers its own slots, so when the type has versioned
+	/// base classes, the slots are grouped by class, the top base class first.
 	/// </para>
 	/// <para>
 	/// For other types it lists the members in the order they are written today. Use it to number the slots
@@ -62,8 +63,8 @@ public static class BoisContractInfo
 		if (typeInfo == null || typeInfo.ComplexKnownType != EnComplexKnownType.Unknown || typeInfo.Members == null)
 			throw new ArgumentException($"Type '{TypeName(type)}' is not a class or struct with members.", nameof(type));
 
-		if (typeInfo.VersionedSlots != null)
-			return VersionedContractRules.Describe(TypeName(type), typeInfo.VersionedSlots);
+		if (typeInfo.VersionedLevel != null)
+			return VersionedContractRules.Describe(typeInfo.VersionedLevel);
 
 		var text = new StringBuilder();
 		text.Append(TypeName(type)).Append(" (not versioned)");

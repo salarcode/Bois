@@ -296,6 +296,151 @@ Nothing special is really required. Just these small easy rules.
 * Having parameter-less public constructor.
 * Collections/Lists should be generic and implement one of ICollection<>, IList<> or IDictionary<>
 
+## Versioned contracts
+Bois doesn't store member names, so data can normally be read only by the same version of the class that wrote it.
+
+A versioned class can change. Mark it with `[BoisContract(Versioned = true)]`, and give each member a number with `[BoisMember(n)]`, starting at 1. You can then add, remove, rename and reorder members, and old and new versions of your app read each other's data.
+
+```csharp
+[BoisContract(Versioned = true)]
+public class Order
+{
+	[BoisMember(1)]
+	public int Id { get; set; }
+
+	[BoisMember(2)]
+	public string Note { get; set; }
+}
+```
+
+The number identifies the member in the data. Never change a number, and never reuse one.
+
+Versioned classes work the same in `BoisSerializer` and in the source generator, and each reads the other's data. Making a class versioned doesn't change the data of classes that are not versioned.
+
+### Changing a versioned class
+* **Add a member:** give it the next unused number. Data from an older version doesn't have it, so the member keeps its initial value. Older apps ignore it.
+* **Remove a member:** delete it, and reserve its number with `[BoisReserved(n, typeof(OldType))]`. Use the removed member's exact type: `Guid` and `Guid?` are different types. If the removed member was a versioned class, use `typeof(BoisSkip.Contract)`, and you can delete that class. Older apps read the member as null or its default value. If it was the last member, older apps keep its initial value instead.
+* **Rename or reorder members:** nothing to do.
+* **Leave a member out:** mark it with `[BoisMember(false)]`.
+
+The `Order` class above, two releases later. `Note` was removed and `Currency` was added:
+
+```csharp
+[BoisContract(Versioned = true)]
+// was Note
+[BoisReserved(2, typeof(string))]
+public class Order
+{
+	[BoisMember(1)]
+	public int Id { get; set; }
+
+	// added later. Data from the first release has no currency, so it stays "EUR"
+	[BoisMember(3)]
+	public string Currency { get; set; } = "EUR";
+
+	// not saved
+	[BoisMember(false)]
+	public bool IsSelected { get; set; }
+}
+```
+
+Both releases read each other's data.
+
+### Base classes
+A base class with members must be versioned too. Each class numbers its own members, starting at 1:
+
+```csharp
+[BoisContract(Versioned = true)]
+public class Entity
+{
+	[BoisMember(1)]
+	public int Id { get; set; }
+
+	[BoisMember(2)]
+	public DateTime Created { get; set; }
+}
+
+[BoisContract(Versioned = true)]
+public class Customer : Entity
+{
+	[BoisMember(1)]
+	public string Name { get; set; }
+
+	[BoisMember(2)]
+	public string Email { get; set; }
+}
+```
+
+Each class changes on its own. For example, `Entity` can add a member as number 3, and `Customer` doesn't change.
+
+* A `[BoisReserved]` applies only to the class it is on.
+* An overridden member gets its number in the class that declares it first.
+* A derived class that isn't marked `Versioned = true` is not versioned, even when its base class is.
+* Read data as the class that wrote it. For example, data written as `Customer` can't be read as `Entity`.
+
+### Switching an existing class to versioned
+Data saved before the switch can still be read, if the numbers follow the class's current member order.
+
+1. Get the current order:
+   ```csharp
+   Console.WriteLine(BoisContractInfo.Describe(typeof(Person)));
+   // Person (not versioned)
+   // 1: First string
+   // 2: Last string
+   ```
+2. Number the members in that order: `First` is 1, `Last` is 2.
+3. Release the switch on its own. Add members in a later release, once every app has the versioned class.
+
+For a class with base classes, mark each class that has members as versioned. Data saved before the switch is read with the derived class's members first, then its base class's members. Check that `Describe` lists them in that order.
+
+### Rules
+A class that breaks a rule throws `InvalidTypeException` in `BoisSerializer`, and gives a compile error with the source generator.
+
+* Every member has a number of 1 or more, or `[BoisMember(false)]`.
+* In each class, the numbers go from 1 up with no gaps. A removed member's number is kept with `[BoisReserved]`.
+* No number is used twice in the same class.
+* A base class with members is versioned too.
+* Members can be read and written: no get-only properties or `readonly` fields.
+
+### Snapshot test
+`BoisContractInfo.Describe` lists a class's numbers. Test its output, so a changed or reused number shows up in code review:
+
+```csharp
+[Fact]
+public void OrderNumbersDontChange()
+{
+	Assert.Equal(
+		"Order (versioned)\n" +
+		"1: Id int\n" +
+		"2: reserved string\n" +
+		"3: Currency string",
+		BoisContractInfo.Describe(typeof(Order)));
+}
+```
+
+For a class with base classes, it lists each class's members, the top base class first. `BoisContractInfo` is in the `Salar.Bois` package. The source generator writes the same list as a comment in the generated file.
+
+### Limitations
+These changes break the data. Reading it throws an error or gives wrong values.
+
+* **Changing a member's type.** Add a new member with a new number instead, and reserve the old one.
+* **Adding or removing a versioned base class.**
+* **Making a struct versioned.** Data saved before the switch can't be read, and older apps can't read the new data.
+* **Numbers that don't follow the old member order, when switching to versioned.** Data saved before the switch is read into the wrong members, with no error.
+* **Older apps that still have the non-versioned class.** They can read the new data only if no member was added, the last member was not removed, and the class has no versioned base class.
+* **`[BoisMember(n)]` on a base class that non-versioned classes also derive from.** In a non-versioned class, `[BoisMember(n)]` sets the member order. So numbering that base class changes the data of those non-versioned classes.
+
+To recover old data in these cases, keep a copy of the old class (for example `OrderV1`). Read the old data with it, convert it, and save it again.
+
+Other limits:
+
+* **Writers and readers.** Versioned classes can't be written with `StreamBufferWriter` or read with `StreamBufferReader`. Both throw `NotSupportedException`. A `byte[]`, a span, any `Stream`, `BinaryBufferWriter`, `BinarySpanBufferWriter` and `BoisBufferWriter` work.
+* **Size.** Versioned data is a few bytes bigger: up to 5 more bytes for each object over 63 bytes, and at least 1 more byte for each versioned base class.
+* **Speed.** Writing is slower when large objects are nested deeply. For example, a linked list of 1,000 large objects writes about 20 times slower than the same list not versioned. Reading isn't affected.
+
+### Setting
+Data declares the size of each versioned object. `BoisSerializer.MaxVersionedObjectLength` and `BoisCodeGen.MaxVersionedObjectLength` set the largest size allowed. The default is `int.MaxValue`, which is safe, because the size is never used to allocate memory.
+
 ## Compression
 The `BoisLz4Serializer` class is in a separate package called `Salar.Bois.LZ4`. It is provided for anyone looking for more compact serialization. To use it just create a new instance of `BoisLz4Serializer` and to serialize and compress the objects call `Pickle` and to deserialize and uncompress call `Unpickle`.
 Please note that `BoisLz4Serializer` -for now- is implemented as a wrapper around [LZ4](https://github.com/MiloszKrajewski/K4os.Compression.LZ4).

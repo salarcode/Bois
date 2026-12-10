@@ -91,15 +91,6 @@ public sealed class BoisBufferWriter : BufferWriterBase
 	/// This thread's reused writer, or a new one. Give it back with <see cref="Return"/>, or with
 	/// <see cref="Discard"/> when the write failed.
 	/// </summary>
-	internal static BoisBufferWriter Rent(byte[] buffer, int position, int length)
-	{
-		var writer = _free ?? new BoisBufferWriter();
-		_free = null;
-		writer.Init(buffer, position, length);
-		return writer;
-	}
-
-	/// <inheritdoc cref="Rent(byte[], int, int)"/>
 	internal static BoisBufferWriter Rent(Stream output)
 	{
 		var writer = _free ?? new BoisBufferWriter();

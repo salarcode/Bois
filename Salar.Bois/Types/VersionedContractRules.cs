@@ -51,7 +51,7 @@ namespace Salar.Bois.Types
 	}
 
 	/// <summary>
-	/// A <c>[BoisReserved(slot, type)]</c> on a versioned type or one of its base classes.
+	/// A <c>[BoisReserved(slot, type)]</c> on a versioned class. It applies only to that class's own slots.
 	/// </summary>
 	internal sealed class VersionedReservation
 	{
@@ -92,6 +92,87 @@ namespace Salar.Bois.Types
 	}
 
 	/// <summary>
+	/// One class of a versioned type's hierarchy: the type itself or one of its base classes, with only the members
+	/// and reservations declared on that class.
+	/// </summary>
+	internal sealed class VersionedClass
+	{
+		public VersionedClass(string typeName, bool versioned, List<VersionedMember> members, List<VersionedReservation> reservations, object? source)
+		{
+			TypeName = typeName;
+			Versioned = versioned;
+			Members = members;
+			Reservations = reservations;
+			Source = source;
+		}
+
+		public string TypeName { get; }
+
+		/// <summary>Has <c>[BoisContract(Versioned = true)]</c> itself.</summary>
+		public bool Versioned { get; }
+
+		/// <summary>Members declared on this class. An override belongs to the class that first declares the member.</summary>
+		public List<VersionedMember> Members { get; }
+
+		/// <summary>Reservations on this class. Empty for classes that are not versioned.</summary>
+		public List<VersionedReservation> Reservations { get; }
+
+		/// <summary>The class, or its contract attribute, used to locate errors.</summary>
+		public object? Source { get; }
+	}
+
+	/// <summary>
+	/// The slots of one versioned class in a hierarchy. Each versioned class numbers its own slots from 1 and is
+	/// written as its own size-prefixed block. The block of its versioned base class comes first, inside it.
+	/// </summary>
+	internal sealed class VersionedLevel
+	{
+		public VersionedLevel(string typeName, VersionedSlot[] slots, VersionedLevel? baseLevel)
+		{
+			TypeName = typeName;
+			Slots = slots;
+			Base = baseLevel;
+
+			var written = slots.Length;
+			// a missing slot is null here, which only happens in a type that broke a rule
+			while (written > 0 && slots[written - 1]?.Member == null)
+				written--;
+			WrittenSlotCount = written;
+
+			if (baseLevel == null)
+			{
+				FlatSlots = slots;
+			}
+			else
+			{
+				FlatSlots = new VersionedSlot[slots.Length + baseLevel.FlatSlots.Length];
+				Array.Copy(slots, FlatSlots, slots.Length);
+				Array.Copy(baseLevel.FlatSlots, 0, FlatSlots, slots.Length, baseLevel.FlatSlots.Length);
+			}
+		}
+
+		public string TypeName { get; }
+
+		/// <summary>This class's own slots 1..N.</summary>
+		public VersionedSlot[] Slots { get; }
+
+		/// <summary>The nearest versioned base class, or null.</summary>
+		public VersionedLevel? Base { get; }
+
+		/// <summary>
+		/// Slots 1..this many are written: up to the highest slot that is a member. Reserved slots at the end are not
+		/// written. Zero for a class with no members of its own, which writes an empty block.
+		/// </summary>
+		public int WrittenSlotCount { get; }
+
+		/// <summary>
+		/// Every slot of the hierarchy in the order of data written before the type became versioned, when the data
+		/// had a member count and no blocks: this class's slots, then its base class's slots, down to the top base.
+		/// </summary>
+		public VersionedSlot[] FlatSlots { get; }
+	}
+
+	/// <summary>
 	/// A rule a versioned type breaks.
 	/// </summary>
 	internal sealed class VersionedProblem
@@ -124,18 +205,76 @@ namespace Salar.Bois.Types
 			return message.ToString();
 		}
 
+		public static string NonVersionedBaseWithMembers(string baseName, List<string> memberNames)
+			=> $"Base class '{baseName}' is not versioned but has serialized members: {string.Join(", ", memberNames)}. " +
+			   "Add [BoisContract(Versioned = true)] to it, or exclude the members with [BoisMember(false)].";
+
 		/// <summary>
-		/// Checks a versioned type and builds its slots 1..N. Adds every broken rule to <paramref name="problems"/>.
-		/// The slots are only valid when no problem was added.
+		/// Checks a versioned type and builds the slots of each versioned class in its hierarchy. Adds every broken rule
+		/// to <paramref name="problems"/>. The result is only valid when no problem was added.
 		/// </summary>
-		public static VersionedSlot[] Build(
-			string typeName,
+		/// <param name="typeName">The versioned type.</param>
+		/// <param name="chain">The type itself, then its base classes, nearest first. The first one is versioned.</param>
+		/// <param name="problems">Receives the broken rules.</param>
+		/// <returns>The level of the type itself, linked to the levels of its versioned base classes.</returns>
+		public static VersionedLevel Build(string typeName, List<VersionedClass> chain, List<VersionedProblem> problems)
+		{
+			var levelCount = 0;
+			foreach (var cls in chain)
+			{
+				if (cls.Versioned)
+					levelCount++;
+			}
+
+			// built from the top base class down, so each level can link to its base
+			VersionedLevel? level = null;
+			var memberCount = 0;
+			for (var i = chain.Count - 1; i >= 0; i--)
+			{
+				var cls = chain[i];
+				if (!cls.Versioned)
+				{
+					// a class that is not versioned has no block, so it can't hold members
+					var names = new List<string>();
+					foreach (var member in cls.Members)
+					{
+						if (!member.Excluded && (member.CanWrite || member.Slot >= 1))
+							names.Add(member.Name);
+					}
+					if (names.Count > 0)
+						problems.Add(new VersionedProblem(NonVersionedBaseWithMembers(cls.TypeName, names), cls.Source));
+					continue;
+				}
+
+				var levelProblems = new List<VersionedProblem>();
+				var slots = BuildLevel(cls.Members, cls.Reservations, levelProblems, ref memberCount);
+				foreach (var problem in levelProblems)
+				{
+					// slot numbers repeat across classes, so name the class when there is more than one
+					problems.Add(new VersionedProblem(
+						levelCount > 1 ? $"In '{cls.TypeName}': {problem.Message}" : problem.Message,
+						problem.Source ?? cls.Source));
+				}
+
+				level = new VersionedLevel(cls.TypeName, slots, level);
+			}
+
+			if (memberCount == 0)
+				problems.Add(new VersionedProblem($"Type '{typeName}' needs at least one member with [BoisMember(slot)].", null));
+
+			return level ?? new VersionedLevel(typeName, Array.Empty<VersionedSlot>(), null);
+		}
+
+		/// <summary>
+		/// The slots 1..N of one class.
+		/// </summary>
+		private static VersionedSlot[] BuildLevel(
 			List<VersionedMember> members,
 			List<VersionedReservation> reservations,
-			List<VersionedProblem> problems)
+			List<VersionedProblem> problems,
+			ref int memberCount)
 		{
 			var bySlot = new SortedDictionary<int, VersionedSlot>();
-			var memberCount = 0;
 
 			foreach (var member in members)
 			{
@@ -203,9 +342,6 @@ namespace Salar.Bois.Types
 				bySlot.Add(reservation.Slot, new VersionedSlot(reservation.Slot, null, reservation));
 			}
 
-			if (memberCount == 0)
-				problems.Add(new VersionedProblem($"Type '{typeName}' needs at least one member with [BoisMember(slot)].", null));
-
 			var highest = 0;
 			foreach (var slot in bySlot.Keys)
 				highest = slot;
@@ -228,12 +364,33 @@ namespace Salar.Bois.Types
 		}
 
 		/// <summary>
-		/// The slot list as stable text, one line per slot, for snapshot tests and code review.
+		/// The slot list as stable text, one line per slot, for snapshot tests and code review. With versioned base
+		/// classes, the slots are grouped by class, the top base class first.
 		/// </summary>
-		public static string Describe(string typeName, VersionedSlot[] slots)
+		public static string Describe(VersionedLevel level)
 		{
 			var text = new StringBuilder();
-			text.Append(typeName).Append(" (versioned)");
+			text.Append(level.TypeName).Append(" (versioned)");
+			if (level.Base == null)
+			{
+				AppendSlots(text, level.Slots);
+				return text.ToString();
+			}
+
+			var levels = new List<VersionedLevel>();
+			for (var current = level; current != null; current = current.Base)
+				levels.Insert(0, current);
+
+			foreach (var current in levels)
+			{
+				text.Append('\n').Append(current.TypeName).Append(':');
+				AppendSlots(text, current.Slots);
+			}
+			return text.ToString();
+		}
+
+		private static void AppendSlots(StringBuilder text, VersionedSlot[] slots)
+		{
 			foreach (var slot in slots)
 			{
 				text.Append('\n').Append(slot.Slot).Append(": ");
@@ -242,7 +399,6 @@ namespace Salar.Bois.Types
 				else
 					text.Append("reserved ").Append(slot.Reservation!.TypeName);
 			}
-			return text.ToString();
 		}
 
 		private static string SlotOwner(VersionedSlot slot)

@@ -12,7 +12,7 @@
 		<Title>Salar.Bois.CodeGen</Title>
 		<AssemblyName>Salar.Bois.CodeGen</AssemblyName>
 		<RootNamespace>Salar.Bois.CodeGen</RootNamespace>
-		<Version>4.7</Version>
+		<Version>5.0</Version>
 		<Authors>Salar Khalilzadeh</Authors>
 		<Company>Salar Khalilzadeh</Company>
 		<Product>Salar.Bois.CodeGen</Product>
@@ -25,7 +25,14 @@
 		<PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
 		<PackageTags>Binary Serializer Serialization Serialize Compact BOIS SourceGenerator CodeGeneration</PackageTags>
 		<PackageReleaseNotes>
-			* Non-nullable struct members are now serialized, changing the binary format for types that have them. This is a breaking change.
+			* Versioned contracts: [BoisContract(Versioned = true)] supports adding, removing, renaming, and reordering members with backward and forward compatibility. Assign permanent slots with [BoisMember(n)] and mark removed ones with [BoisReserved].
+			* Each versioned class in a hierarchy has its own slots starting at 1 and its own size-prefixed block, letting base classes grow independently. Base classes with members must also be versioned.
+			* Generated files list each versioned type's slots in a comment, for code review.
+			* New setting: BoisCodeGen.MaxVersionedObjectLength.
+			* Unversioned types now write the same bytes as Salar.Bois.
+			* Breaking: members of unversioned types are now listed the same way as Salar.Bois. This changes the data of types with override or new members, fields and properties on more than one class level, non-public setters or getters, or readonly fields. Data saved by older versions for these types can't be read.
+			* Non-public setters and getters, init-only setters, and readonly fields are now serialized. Before .NET 8 (.NET 9 for generic types), these members give a BOISGEN004 error.
+			* Nullable struct members are supported, and so are nullable struct items and dictionary keys (such as List of Point?) in lists, arrays, sets, and dictionaries. Older versions cannot read data when these collections have a value.
 		</PackageReleaseNotes>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>
 		<IncludeBuildOutput>true</IncludeBuildOutput>
@@ -33,12 +40,18 @@
 		<AssemblyOriginatorKeyFile>Salar.Bois.snk</AssemblyOriginatorKeyFile>
 		<AllowUnsafeBlocks>True</AllowUnsafeBlocks>
 		<VerifyReferenceTrimCompatibility>true</VerifyReferenceTrimCompatibility>
+		<!-- shared source files use it to pick the CodeGen namespace -->
+		<DefineConstants>$(DefineConstants);BOIS_CODEGEN</DefineConstants>
 	</PropertyGroup>
 
 	<ItemGroup>
+		<Compile Include="..\Salar.Bois\Serializers\NullableItemsFormat.cs" Link="Serializers\NullableItemsFormat.cs" />
 		<Compile Include="..\Salar.Bois\Serializers\NumericSerializers.cs" Link="Serializers\NumericSerializers.cs" />
 		<Compile Include="..\Salar.Bois\Serializers\PrimitiveReader.cs" Link="Serializers\PrimitiveReader.cs" />
 		<Compile Include="..\Salar.Bois\Serializers\PrimitiveWriter.cs" Link="Serializers\PrimitiveWriter.cs" />
+		<Compile Include="..\Salar.Bois\Serializers\VersionedFormat.cs" Link="Serializers\VersionedFormat.cs" />
+		<Compile Include="..\Salar.Bois\Types\BoisBufferWriter.cs" Link="Types\BoisBufferWriter.cs" />
+		<Compile Include="..\Salar.Bois\Types\BoisStreamReader.cs" Link="Types\BoisStreamReader.cs" />
 	</ItemGroup>
 
 	<ItemGroup>

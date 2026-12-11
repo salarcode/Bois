@@ -8,6 +8,7 @@ using System.Data;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Threading;
 
 /* 
  * Salar BOIS (Binary Object Indexed Serialization)
@@ -195,6 +196,98 @@ namespace Salar.Bois.Types
 				_basicEnumCache.TryAdd(type, result);
 
 				return result;
+			}
+		}
+
+		private const int VersionedUnknown = 0;
+		private const int VersionedNo = 1;
+		private const int VersionedYes = 2;
+
+		/// <summary>
+		/// True when <paramref name="rootType"/> or any type it contains is versioned, so it needs a writer that can
+		/// fill in object sizes and a reader that knows its position.
+		/// </summary>
+		internal static bool ContainsVersioned(Type rootType) => ContainsVersioned(rootType, GetBasicType(rootType));
+
+		/// <summary>
+		/// Same as <see cref="ContainsVersioned(Type)"/>, with the type's basic info already looked up. Read on every call
+		/// of the non-generic stream overloads, so the answer is kept on the info and worked out once per type.
+		/// Basic types can't contain a versioned type, so they are never worked out.
+		/// </summary>
+		internal static bool ContainsVersioned(Type rootType, BoisBasicTypeInfo typeInfo)
+		{
+			if (!typeInfo.AsRootNeedsCompute)
+				return false;
+
+			var state = Volatile.Read(ref typeInfo.ContainsVersionedState);
+			if (state != VersionedUnknown)
+				return state == VersionedYes;
+
+			return ComputeContainsVersioned(rootType, typeInfo);
+		}
+
+		[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+		private static bool ComputeContainsVersioned(Type rootType, BoisBasicTypeInfo typeInfo)
+		{
+			bool result;
+			try
+			{
+				result = ContainsVersioned(rootType, new HashSet<Type>());
+			}
+			catch (Exception)
+			{
+				// an invalid type fails with its real error when its serializer is generated
+				result = false;
+			}
+
+			// two threads may both work it out, they get the same answer
+			Volatile.Write(ref typeInfo.ContainsVersionedState, result ? VersionedYes : VersionedNo);
+			return result;
+		}
+
+		private static bool ContainsVersioned(Type type, HashSet<Type> visited)
+		{
+			if (type == null || !visited.Add(type))
+				return false;
+
+			var nullableOf = Nullable.GetUnderlyingType(type);
+			if (nullableOf != null)
+				return ContainsVersioned(nullableOf, visited);
+
+			if (type.IsArray)
+				return ContainsVersioned(type.GetElementType(), visited);
+
+			if (GetBasicType(type).KnownType != EnBasicKnownType.Unknown)
+				return false;
+
+			var complex = GetComplexTypeUnCached(type);
+			switch (complex?.ComplexKnownType)
+			{
+				case EnComplexKnownType.Collection:
+				case EnComplexKnownType.ISet:
+					return ContainsVersioned(ReflectionHelper.FindUnderlyingGenericElementType(type), visited);
+
+				case EnComplexKnownType.Dictionary:
+				{
+					var keyValue = ReflectionHelper.FindUnderlyingGenericDictionaryElementType(type);
+					return keyValue != null && (ContainsVersioned(keyValue[0], visited) || ContainsVersioned(keyValue[1], visited));
+				}
+
+				case EnComplexKnownType.Unknown:
+					if (complex.VersionedLevel != null)
+						return true;
+					if (complex.Members == null)
+						return false;
+					foreach (var member in complex.Members)
+					{
+						var memberType = member is PropertyInfo property ? property.PropertyType : ((FieldInfo)member).FieldType;
+						if (ContainsVersioned(memberType, visited))
+							return true;
+					}
+					return false;
+
+				default:
+					return false;
 			}
 		}
 
@@ -791,9 +884,9 @@ namespace Salar.Bois.Types
 			return objectMemInfo;
 		}
 
-		private static BoisComplexTypeInfo ReadComplexTypeMembers(Type type)
+		internal static BoisComplexTypeInfo ReadComplexTypeMembers(Type type)
 		{
-			bool readFields = true, readProps = true;
+			bool readFields = true, readProps = true, versioned = false;
 
 			var objectAttr = type.GetCustomAttributes(typeof(BoisContractAttribute), false);
 			if (objectAttr.Length > 0)
@@ -803,6 +896,7 @@ namespace Salar.Bois.Types
 				{
 					readFields = boisContract.Fields;
 					readProps = boisContract.Properties;
+					versioned = boisContract.Versioned;
 				}
 			}
 			var typeInfo = new BoisComplexTypeInfo
@@ -814,6 +908,12 @@ namespace Salar.Bois.Types
 				BareType = type,
 				IsStruct = type.IsValueType
 			};
+
+			if (versioned)
+				return ReadVersionedTypeMembers(type, typeInfo);
+
+			if (type.IsDefined(typeof(BoisReservedAttribute), false))
+				throw new InvalidTypeException(VersionedContractRules.ReservedOnNonVersionedType(BoisContractInfo.TypeName(type)));
 
 			var members = new List<MemberInfo>();
 
@@ -878,5 +978,117 @@ namespace Salar.Bois.Types
 			return typeInfo;
 		}
 
+		/// <summary>
+		/// Reads the slots of a versioned type and checks its rules. Throws one <see cref="InvalidTypeException"/>
+		/// listing every broken rule.
+		/// </summary>
+		private static BoisComplexTypeInfo ReadVersionedTypeMembers(Type type, BoisComplexTypeInfo typeInfo)
+		{
+			// each class in the hierarchy has its own slots, read from the members declared on it
+			var chain = new List<VersionedClass>();
+			for (var current = type; current != null && current != typeof(object) && current != typeof(ValueType); current = current.BaseType)
+				chain.Add(ReadVersionedClass(current));
+
+			var typeName = BoisContractInfo.TypeName(type);
+			var problems = new List<VersionedProblem>();
+			var level = VersionedContractRules.Build(typeName, chain, problems);
+			if (problems.Count > 0)
+				throw new InvalidTypeException(VersionedContractRules.InvalidContractMessage(typeName, problems));
+
+			var slotMembers = new List<MemberInfo>(level.FlatSlots.Length);
+			foreach (var slot in level.FlatSlots)
+			{
+				if (slot.Member != null)
+					slotMembers.Add((MemberInfo)slot.Member.Source);
+			}
+
+			typeInfo.Members = slotMembers.ToArray();
+			typeInfo.VersionedLevel = level;
+			return typeInfo;
+		}
+
+		/// <summary>
+		/// The members and reservations declared on one class of a versioned type's hierarchy, read with that class's own
+		/// contract. An override belongs to the class that first declares the member, so it is not listed again.
+		/// The members are the ones <see cref="ReadComplexTypeMembers"/> serializes for a type that is not versioned:
+		/// public fields, readonly ones included, and properties with a public accessor and a setter of any accessibility.
+		/// Properties with no setter are listed too, so a slot on one is reported.
+		/// </summary>
+		private static VersionedClass ReadVersionedClass(Type type)
+		{
+			bool readFields = true, readProps = true, versioned = false;
+			if (Attribute.GetCustomAttribute(type, typeof(BoisContractAttribute), false) is BoisContractAttribute contract)
+			{
+				readFields = contract.Fields;
+				readProps = contract.Properties;
+				versioned = contract.Versioned;
+			}
+
+			const BindingFlags declared = BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly;
+			var members = new List<VersionedMember>();
+
+			if (readFields)
+			{
+				foreach (var field in type.GetFields(declared))
+				{
+					ReadMemberOptions(field, out var excluded, out var slot);
+					// a readonly field is set like any other field
+					members.Add(new VersionedMember(field.Name, BoisContractInfo.TypeName(field.FieldType), slot, excluded,
+						canWrite: true, field));
+				}
+			}
+
+			if (readProps)
+			{
+				// a property with at least one public accessor
+				foreach (var property in type.GetProperties(declared))
+				{
+					// a set-only property is skipped, as the serializer can't read its value
+					var getter = property.GetGetMethod(true);
+					if (property.GetIndexParameters().Length > 0 || getter == null)
+						continue;
+
+					// an override: the member belongs to the base class that declares it first
+					if (getter.GetBaseDefinition().DeclaringType != getter.DeclaringType)
+						continue;
+
+					ReadMemberOptions(property, out var excluded, out var slot);
+					// private, protected, internal and init-only setters are used too
+					members.Add(new VersionedMember(property.Name, BoisContractInfo.TypeName(property.PropertyType), slot, excluded,
+						canWrite: property.GetSetMethod(true) != null, property));
+				}
+			}
+
+			// a reservation applies only to the class it is on
+			var reservations = new List<VersionedReservation>();
+			if (versioned)
+			{
+				foreach (BoisReservedAttribute reserved in type.GetCustomAttributes(typeof(BoisReservedAttribute), false))
+				{
+					reservations.Add(new VersionedReservation(reserved.Index,
+						reserved.Type == null ? null : BoisContractInfo.TypeName(reserved.Type),
+						IsValidReservedType(reserved.Type), reserved));
+				}
+			}
+
+			return new VersionedClass(BoisContractInfo.TypeName(type), versioned, members, reservations, type);
+		}
+
+		private static void ReadMemberOptions(MemberInfo member, out bool excluded, out int slot)
+		{
+			var attribute = (BoisMemberAttribute)Attribute.GetCustomAttribute(member, typeof(BoisMemberAttribute), false);
+			excluded = attribute != null && !attribute.Included;
+			slot = attribute?.Index ?? -1;
+		}
+
+		private static bool IsValidReservedType(Type type)
+		{
+			return type != null &&
+				   type != typeof(void) &&
+				   type != typeof(object) &&
+				   !type.IsPointer &&
+				   !type.IsByRef &&
+				   !type.ContainsGenericParameters;
+		}
 	}
 }

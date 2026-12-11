@@ -5,6 +5,7 @@ using Salar.Bois.Types;
 using System;
 using System.IO;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 /* 
@@ -58,6 +59,17 @@ namespace Salar.Bois
         {
             get => PrimitiveReader.MaxUnverifiedByteLength;
             set => PrimitiveReader.MaxUnverifiedByteLength = value;
+        }
+
+        /// <summary>
+        /// The largest byte size a versioned object (<c>[BoisContract(Versioned = true)]</c>) may declare in the data.
+        /// The size must also fit in the data left when the reader knows it. Default is <see cref="int.MaxValue"/>,
+        /// because the size is only used to jump over data, never to allocate memory.
+        /// </summary>
+        public static int MaxVersionedObjectLength
+        {
+            get => PrimitiveReader.MaxVersionedObjectLength;
+            set => PrimitiveReader.MaxVersionedObjectLength = value;
         }
 
         /// <summary>
@@ -132,9 +144,35 @@ namespace Salar.Bois
 		/// <typeparam name="T">The object type.</typeparam>
 		public void Serialize<T>(T obj, Stream output)
 		{
+			if (VersionedRoot<T>.Contains)
+			{
+				SerializeVersioned(obj, output);
+				return;
+			}
+
 			var writer = new StreamBufferWriter(output);
 
 			Serialize<T, StreamBufferWriter>(obj, ref writer);
+		}
+
+		/// <summary>
+		/// Versioned types write their size after their members, so the bytes are held in the writer's buffer until
+		/// the size is filled in.
+		/// </summary>
+		private void SerializeVersioned<T>(T obj, Stream output)
+		{
+			var writer = BoisBufferWriter.Rent(output);
+			try
+			{
+				Serialize<T, BoisBufferWriter>(obj, ref writer);
+				writer.Return();
+			}
+			catch
+			{
+				// the next call can reuse the writer
+				writer.Discard();
+				throw;
+			}
 		}
 
 		/// <summary>
@@ -175,9 +213,31 @@ namespace Salar.Bois
 		/// <param name="output">The output of the serialization in binary.</param>
 		public void Serialize(object obj, Type type, Stream output)
 		{
+			if (obj == null)
+				throw new ArgumentNullException(nameof(obj), "Object cannot be null.");
+
+			// looked up once, and passed down
+			var typeInfo = BoisTypeCache.GetBasicType(type);
+			if (BoisTypeCache.ContainsVersioned(type, typeInfo))
+			{
+				var versionedWriter = BoisBufferWriter.Rent(output);
+				try
+				{
+					SerializeCore(obj, type, typeInfo, versionedWriter);
+					versionedWriter.Return();
+				}
+				catch
+				{
+					versionedWriter.Discard();
+					throw;
+				}
+
+				return;
+			}
+
             var writer = new StreamBufferWriter(output);
 
-            Serialize(obj, type, writer);
+            SerializeCore(obj, type, typeInfo, writer);
 		}
 
 		/// <summary>
@@ -191,7 +251,11 @@ namespace Salar.Bois
 			if (obj == null)
 				throw new ArgumentNullException(nameof(obj), "Object cannot be null.");
 
-			var typeInfo = BoisTypeCache.GetBasicType(type);
+			SerializeCore(obj, type, BoisTypeCache.GetBasicType(type), bufferWriter);
+		}
+
+		private void SerializeCore(object obj, Type type, BoisBasicTypeInfo typeInfo, BufferWriterBase bufferWriter)
+		{
 			if (typeInfo.AsRootNeedsCompute)
 			{
 				var computedType = BoisTypeCache.GetRootTypeComputed(type, false, true, typeof(BufferWriterBase));
@@ -221,10 +285,10 @@ namespace Salar.Bois
 		{
 #if NET9_0_OR_GREATER
 			var reader = new BinarySpanBufferReader(new ReadOnlySpan<byte>(buffer, position, length));
-			return Deserialize<T, BinarySpanBufferReader>(ref reader);
+			return DeserializeCore<T, BinarySpanBufferReader>(ref reader);
 #else
 			var reader = new BinaryBufferReader(buffer, position, length);
-			return Deserialize<T, BinaryBufferReader>(ref reader);
+			return DeserializeCore<T, BinaryBufferReader>(ref reader);
 #endif
 		}
 
@@ -242,12 +306,17 @@ namespace Salar.Bois
 			{
 				reader = _getBufferReaderFromMemoryStream(memoryStream);
 			}
+			else if (VersionedRoot<T>.Contains)
+			{
+				// versioned types need a reader that counts its position and skips without allocating
+				reader = new BoisStreamReader(objectData);
+			}
 			else
 			{
 				reader ??= new StreamBufferReader(objectData);
 			}
 
-			return Deserialize<T, BufferReaderBase>(ref reader);
+			return DeserializeCore<T, BufferReaderBase>(ref reader);
 		}
 
 		/// <summary>
@@ -258,6 +327,19 @@ namespace Salar.Bois
 		/// <typeparam name="TReader">The buffer reader type of BufferReaderBase or IBufferReader.</typeparam>
 		/// <returns>New instance of the deserialized data.</returns>
 		public T Deserialize<T, TReader>(ref TReader bufferReader)
+			where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+			, allows ref struct
+#endif
+		{
+			// the caller's reader must know its position to read versioned types
+			if (VersionedRoot<T>.Contains)
+				CheckPosition(ref bufferReader, typeof(T));
+
+			return DeserializeCore<T, TReader>(ref bufferReader);
+		}
+
+		private T DeserializeCore<T, TReader>(ref TReader bufferReader)
 			where TReader : IBufferReader
 #if NET9_0_OR_GREATER
 			, allows ref struct
@@ -286,16 +368,22 @@ namespace Salar.Bois
 		/// <returns>New instance of the deserialized data.</returns>
 		public object Deserialize(Stream objectData, Type type)
 		{
-			BufferReaderBase reader = null;
+			// looked up once, and passed down
+			var typeInfo = BoisTypeCache.GetBasicType(type);
+			BufferReaderBase reader;
 			if (objectData is MemoryStream memoryStream)
 			{
 				reader = _getBufferReaderFromMemoryStream(memoryStream);
 			}
+			else if (BoisTypeCache.ContainsVersioned(type, typeInfo))
+			{
+				reader = new BoisStreamReader(objectData);
+			}
 			else
 			{
-				reader ??= new StreamBufferReader(objectData);
+				reader = new StreamBufferReader(objectData);
 			}
-			return Deserialize(reader, type);
+			return DeserializeCore(reader, type, typeInfo);
 		}
 
 		/// <summary>
@@ -306,8 +394,18 @@ namespace Salar.Bois
 		/// <returns>New instance of the deserialized data.</returns>
 		public object Deserialize(BufferReaderBase bufferReader, Type type)
 		{
+			// looked up once, and passed down
 			var typeInfo = BoisTypeCache.GetBasicType(type);
 
+			// the caller's reader must know its position to read versioned types
+			if (BoisTypeCache.ContainsVersioned(type, typeInfo))
+				CheckPosition(ref bufferReader, type);
+
+			return DeserializeCore(bufferReader, type, typeInfo);
+		}
+
+		private object DeserializeCore(BufferReaderBase bufferReader, Type type, BoisBasicTypeInfo typeInfo)
+		{
 			if (typeInfo.AsRootNeedsCompute)
 			{
 				var computedType = BoisTypeCache.GetRootTypeComputed(type, true, false, typeof(BufferReaderBase));
@@ -323,6 +421,35 @@ namespace Salar.Bois
 			{
 				return PrimitiveReader.ReadRootBasicType(ref bufferReader, type, typeInfo, Encoding);
 			}
+		}
+
+		/// <summary>
+		/// Fails with a clear message when the caller's reader can't tell its position. Its own method, so the
+		/// entry points have no exception handling.
+		/// </summary>
+		[MethodImpl(MethodImplOptions.NoInlining)]
+		private static void CheckPosition<TReader>(ref TReader reader, Type rootType)
+			where TReader : IBufferReader
+#if NET9_0_OR_GREATER
+			, allows ref struct
+#endif
+		{
+			try
+			{
+				_ = reader.Position;
+			}
+			catch (Exception ex) when (ex is NotSupportedException || ex is NotImplementedException)
+			{
+				throw VersionedReader.NoPosition(ex, BoisContractInfo.TypeName(rootType));
+			}
+		}
+
+		/// <summary>
+		/// Whether <typeparamref name="T"/> contains a versioned type, worked out once per type.
+		/// </summary>
+		private static class VersionedRoot<T>
+		{
+			internal static readonly bool Contains = BoisTypeCache.ContainsVersioned(typeof(T));
 		}
 	}
 }

@@ -7,7 +7,9 @@ using Salar.BinaryBuffers;
 using Salar.BinaryBuffers.Compatibility;
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -442,6 +444,447 @@ public class Test_CodeGenGenerator
 	}
 
 	[Fact]
+	public void NullItemsOfAClassCrossReadBetweenRuntimeAndGenerated()
+	{
+		// a null item is 0x40 where the item's member count would be
+		AssertNullItems(new List<NullItemScenario?> { new() { A = 1, B = "x" }, null }, "828202817840",
+			SourceGeneratorScenariosBois.WriteNullItemList, SourceGeneratorScenariosBois.ReadNullItemList);
+		AssertNullItems(new NullItemScenario?[] { null }, "8140",
+			SourceGeneratorScenariosBois.WriteNullItemArray, SourceGeneratorScenariosBois.ReadNullItemArray);
+		AssertNullItems(new NullItemHolderScenario { Items = [null] }, "818140",
+			SourceGeneratorScenariosBois.WriteNullItemHolder, SourceGeneratorScenariosBois.ReadNullItemHolder);
+		AssertNullItems(new Dictionary<int, NullItemScenario?> { [1] = null }, "810240",
+			SourceGeneratorScenariosBois.WriteNullItemDictionary, SourceGeneratorScenariosBois.ReadNullItemDictionary);
+	}
+
+	[Fact]
+	public void HiddenAndOverriddenMembersAreListedLikeTheRuntime()
+	{
+		// an override hides the base property: one member
+		AssertMemberList(new MemberOverrideScenario { Value = 1 }, "8102",
+			MemberListScenariosBois.WriteOverride, MemberListScenariosBois.ReadOverride,
+			static x => Assert.Equal(1, x.Value));
+
+		// new with the same type hides the base property: only the derived one is written
+		var newSameType = new MemberNewSameTypeScenario { Value = 2 };
+		((MemberNewSameTypeBase)newSameType).Value = 7;
+		AssertMemberList(newSameType, "8104",
+			MemberListScenariosBois.WriteNewSameType, MemberListScenariosBois.ReadNewSameType,
+			static x =>
+			{
+				Assert.Equal(2, x.Value);
+				Assert.Equal(0, ((MemberNewSameTypeBase)x).Value);
+			});
+
+		// new with another type: both, the derived one first
+		var newOtherType = new MemberNewOtherTypeScenario { Value = "s4" };
+		((MemberNewOtherTypeBase)newOtherType).Value = 3;
+		AssertMemberList(newOtherType, "8282733406",
+			MemberListScenariosBois.WriteNewOtherType, MemberListScenariosBois.ReadNewOtherType,
+			static x =>
+			{
+				Assert.Equal("s4", x.Value);
+				Assert.Equal(3, ((MemberNewOtherTypeBase)x).Value);
+			});
+
+		// hidden fields stay listed, the derived one first
+		var newFieldSameType = new MemberNewFieldSameTypeScenario { Value = 6 };
+		((MemberNewFieldSameTypeBase)newFieldSameType).Value = 5;
+		AssertMemberList(newFieldSameType, "820C0A",
+			MemberListScenariosBois.WriteNewFieldSameType, MemberListScenariosBois.ReadNewFieldSameType,
+			static x =>
+			{
+				Assert.Equal(6, x.Value);
+				Assert.Equal(5, ((MemberNewFieldSameTypeBase)x).Value);
+			});
+
+		var newFieldOtherType = new MemberNewFieldOtherTypeScenario { Value = "8" };
+		((MemberNewFieldOtherTypeBase)newFieldOtherType).Value = 7;
+		AssertMemberList(newFieldOtherType, "8281380E",
+			MemberListScenariosBois.WriteNewFieldOtherType, MemberListScenariosBois.ReadNewFieldOtherType,
+			static x =>
+			{
+				Assert.Equal("8", x.Value);
+				Assert.Equal(7, ((MemberNewFieldOtherTypeBase)x).Value);
+			});
+
+		// three levels with new: only the most derived one
+		var threeLevel = new MemberThreeLevelScenario { Value = 18 };
+		((MemberLevelB)threeLevel).Value = 2;
+		((MemberLevelA)threeLevel).Value = 1;
+		AssertMemberList(threeLevel, "8124",
+			MemberListScenariosBois.WriteThreeLevel, MemberListScenariosBois.ReadThreeLevel,
+			static x =>
+			{
+				Assert.Equal(18, x.Value);
+				Assert.Equal(0, ((MemberLevelB)x).Value);
+				Assert.Equal(0, ((MemberLevelA)x).Value);
+			});
+	}
+
+	[Fact]
+	public void MemberOrderIsFieldsThenPropertiesDerivedFirst()
+	{
+		// DerivedField, BaseField, DerivedProp, BaseProp
+		AssertMemberList(new MemberOrderScenario { BaseField = 4, BaseProp = 2, DerivedField = 3, DerivedProp = 1 }, "8406080204",
+			MemberListScenariosBois.WriteOrder, MemberListScenariosBois.ReadOrder,
+			static x =>
+			{
+				Assert.Equal(4, x.BaseField);
+				Assert.Equal(2, x.BaseProp);
+				Assert.Equal(3, x.DerivedField);
+				Assert.Equal(1, x.DerivedProp);
+			});
+	}
+
+	[Fact]
+	public void NonPublicAccessorsAndReadonlyFieldsAreSerializedLikeTheRuntime()
+	{
+		var privateSetter = new MemberPrivateSetterScenario();
+		privateSetter.SetA(9);
+		AssertMemberList(privateSetter, "8112",
+			MemberListScenariosBois.WritePrivateSetter, MemberListScenariosBois.ReadPrivateSetter,
+			static x => Assert.Equal(9, x.A));
+
+		var protectedSetter = new MemberProtectedSetterScenario();
+		protectedSetter.SetP(20);
+		AssertMemberList(protectedSetter, "8128",
+			MemberListScenariosBois.WriteProtectedSetter, MemberListScenariosBois.ReadProtectedSetter,
+			static x => Assert.Equal(20, x.P));
+
+		AssertMemberList(new MemberInternalSetterScenario { I = 21 }, "812A",
+			MemberListScenariosBois.WriteInternalSetter, MemberListScenariosBois.ReadInternalSetter,
+			static x => Assert.Equal(21, x.I));
+
+		AssertMemberList(new MemberReadonlyFieldScenario(22), "812C",
+			MemberListScenariosBois.WriteReadonlyField, MemberListScenariosBois.ReadReadonlyField,
+			static x => Assert.Equal(22, x.R));
+
+		AssertMemberList(new MemberInitSetterScenario { I = 23 }, "812E",
+			MemberListScenariosBois.WriteInitSetter, MemberListScenariosBois.ReadInitSetter,
+			static x => Assert.Equal(23, x.I));
+
+		AssertMemberList(new MemberPrivateGetterScenario { W = 24 }, "8130",
+			MemberListScenariosBois.WritePrivateGetter, MemberListScenariosBois.ReadPrivateGetter,
+			static x => Assert.Equal(24, x.PeekW()));
+
+		// reflection doesn't see a base class's private setter, so A is not a member
+		var inheritedPrivateSetter = new MemberInheritedPrivateSetterScenario { B = 4 };
+		inheritedPrivateSetter.SetA(3);
+		AssertMemberList(inheritedPrivateSetter, "8108",
+			MemberListScenariosBois.WriteInheritedPrivateSetter, MemberListScenariosBois.ReadInheritedPrivateSetter,
+			static x =>
+			{
+				Assert.Equal(4, x.B);
+				Assert.Equal(0, x.A);
+			});
+	}
+
+	[Fact]
+	public void SetOnlyPropertyIsSkippedSilently()
+	{
+		// the runtime serializer can't build a writer for this type, so only the generated code is checked
+		var bytes = SerializeWithCodeGen(new MemberSetOnlyScenario { X = 3, Y = 7 }, MemberListScenariosBois.WriteSetOnly);
+		Assert.Equal("810E", Convert.ToHexString(bytes));
+
+		var back = MemberListScenariosBois.ReadSetOnly(new MemoryStream(bytes));
+		Assert.NotNull(back);
+		Assert.Equal(7, back.Y);
+		Assert.Equal(0, back.PeekX());
+	}
+
+	[Fact]
+	public void StructAndGenericMembersWithNonPublicAccessorsAreSerializedLikeTheRuntime()
+	{
+		var privateSetterStruct = new MemberPrivateSetterStruct { B = 6, C = 7 };
+		privateSetterStruct.SetA(5);
+		AssertMemberList(privateSetterStruct, "0A0C0E",
+			MemberListScenariosBois.WritePrivateSetterStruct, MemberListScenariosBois.ReadPrivateSetterStruct,
+			static x =>
+			{
+				Assert.Equal(5, x.A);
+				Assert.Equal(6, x.B);
+				Assert.Equal(7, x.PeekC());
+			});
+
+		AssertMemberList(new MemberReadonlyFieldStruct(8, 9), "1012",
+			MemberListScenariosBois.WriteReadonlyFieldStruct, MemberListScenariosBois.ReadReadonlyFieldStruct,
+			static x =>
+			{
+				Assert.Equal(8, x.R);
+				Assert.Equal(9, x.Other);
+			});
+
+		// fields first: R, then Value and Plain
+		AssertMemberList(new MemberGenericPrivateSetter<string>("g", 10) { Plain = 11 }, "8314816716",
+			MemberListScenariosBois.WriteGenericPrivateSetter, MemberListScenariosBois.ReadGenericPrivateSetter,
+			static x =>
+			{
+				Assert.Equal("g", x.Value);
+				Assert.Equal(10, x.R);
+				Assert.Equal(11, x.Plain);
+			});
+	}
+
+	[Fact]
+	public void NestedObjectsWithNonPublicAccessorsAreSerializedLikeTheRuntime()
+	{
+		var inner = new MemberPrivateSetterStruct { B = 2, C = 3 };
+		inner.SetA(1);
+		var hidden = new MemberNewFieldSameTypeScenario { Value = 6 };
+		((MemberNewFieldSameTypeBase)hidden).Value = 5;
+		var init = new MemberNestedAccessorScenario
+		{
+			Inner = inner,
+			InnerReadonly = new MemberReadonlyFieldStruct(4, 7),
+			Hidden = hidden,
+		};
+		init.SetPrivateGetter(new MemberPrivateGetterScenario { W = 8 });
+
+		AssertMemberList(init, "84020406080E00820C0A008110",
+			MemberListScenariosBois.WriteNestedAccessor, MemberListScenariosBois.ReadNestedAccessor,
+			static x =>
+			{
+				Assert.Equal(1, x.Inner.A);
+				Assert.Equal(2, x.Inner.B);
+				Assert.Equal(3, x.Inner.PeekC());
+				Assert.Equal(4, x.InnerReadonly.R);
+				Assert.Equal(7, x.InnerReadonly.Other);
+				Assert.NotNull(x.Hidden);
+				Assert.Equal(6, x.Hidden.Value);
+				Assert.Equal(5, ((MemberNewFieldSameTypeBase)x.Hidden).Value);
+				Assert.NotNull(x.PrivateGetter);
+				Assert.Equal(8, x.PrivateGetter.PeekW());
+			});
+	}
+
+	[Fact]
+	public void MembersWithTheSameNameInDifferentTypesGetTheirOwnAccessors()
+	{
+		// a hidden base property and the derived one that hides it, both with protected setters
+		var first = new MemberSameNameProtectedBase();
+		first.SetBaseA(3);
+		var second = new MemberSameNameProtectedDerived();
+		second.SetA(5);
+		second.SetBaseA(1);
+		AssertMemberList(new MemberSameNameProtectedHolder { First = first, Second = second }, "8200810600810A",
+			MemberListScenariosBois.WriteSameNameProtected, MemberListScenariosBois.ReadSameNameProtected,
+			static x =>
+			{
+				Assert.NotNull(x.First);
+				Assert.Equal(3, x.First.A);
+				Assert.NotNull(x.Second);
+				Assert.Equal(5, x.Second.A);
+				// hidden, so not written
+				Assert.Equal(0, ((MemberSameNameProtectedBase)x.Second).A);
+			});
+
+		// two structs: a private setter and an init setter
+		var privateStruct = new MemberSameNamePrivateStruct();
+		privateStruct.SetA(6);
+		AssertMemberList(new MemberSameNameStructHolder { First = privateStruct, Second = new MemberSameNameInitStruct { A = 7 } }, "820C0E",
+			MemberListScenariosBois.WriteSameNameStruct, MemberListScenariosBois.ReadSameNameStruct,
+			static x =>
+			{
+				Assert.Equal(6, x.First.A);
+				Assert.Equal(7, x.Second.A);
+			});
+
+		// two generic types
+		var genericFirst = new MemberSameNameGenericFirst<int>();
+		genericFirst.SetA(8);
+		var genericSecond = new MemberSameNameGenericSecond<string>();
+		genericSecond.SetA("g");
+		AssertMemberList(new MemberSameNameGenericHolder { First = genericFirst, Second = genericSecond }, "8200811000818167",
+			MemberListScenariosBois.WriteSameNameGeneric, MemberListScenariosBois.ReadSameNameGeneric,
+			static x =>
+			{
+				Assert.NotNull(x.First);
+				Assert.Equal(8, x.First.A);
+				Assert.NotNull(x.Second);
+				Assert.Equal("g", x.Second.A);
+			});
+	}
+
+	[Fact]
+	public void MemberTheTargetFrameworkCannotReachIsReported()
+	{
+		// before .NET 8 there is no UnsafeAccessorAttribute: no private setter can be reached
+		var diagnostics = RunGeneratorOnMiniCoreLib(unsafeAccessorVersion: null);
+		Assert.Equal(4, diagnostics.Count(static x => x.Id == "BOISGEN004"));
+		// a numbered private setter in a versioned type too
+		Assert.Single(diagnostics, static x => x.Id == "BOISGEN004" && x.GetMessage(CultureInfo.InvariantCulture).Contains("'VersionedModel.V'"));
+		// members with the same name in two types are each reported
+		var other = Assert.Single(diagnostics, static x => x.Id == "BOISGEN004" && x.GetMessage(CultureInfo.InvariantCulture).Contains("'OtherModel.A'"));
+		Assert.Equal("A", other.Location.SourceTree!.GetText().ToString(other.Location.SourceSpan));
+		var diagnostic = Assert.Single(diagnostics, static x => x.Id == "BOISGEN004" && x.GetMessage(CultureInfo.InvariantCulture).Contains("'Model.A'"));
+		Assert.NotEqual(other.Location, diagnostic.Location);
+		Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+		Assert.Equal("A", diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+		Assert.Contains("'Model.A' is serialized by BoisSerializer", diagnostic.GetMessage(CultureInfo.InvariantCulture));
+		Assert.Contains("[BoisMember(false)]", diagnostic.GetMessage(CultureInfo.InvariantCulture));
+
+		// .NET 8 has UnsafeAccessor, but not for members of generic types
+		diagnostics = RunGeneratorOnMiniCoreLib(unsafeAccessorVersion: "8.0.0.0");
+		diagnostic = Assert.Single(diagnostics, static x => x.Id == "BOISGEN004");
+		Assert.Equal("G", diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan));
+		Assert.Contains("'GenericModel<int>.G'", diagnostic.GetMessage(CultureInfo.InvariantCulture));
+
+		// .NET 9 has both
+		Assert.DoesNotContain(RunGeneratorOnMiniCoreLib(unsafeAccessorVersion: "9.0.0.0"), static x => x.Id == "BOISGEN004");
+	}
+
+	/// <summary>
+	/// Runs the generator on a model with private setters, compiled against a small core library, which has
+	/// <c>UnsafeAccessorAttribute</c> only when <paramref name="unsafeAccessorVersion"/> is given.
+	/// </summary>
+	private static ImmutableArray<Diagnostic> RunGeneratorOnMiniCoreLib(string? unsafeAccessorVersion)
+	{
+		var coreSource = """
+			namespace System
+			{
+				public class Object { }
+				public abstract class ValueType { }
+				public struct Void { }
+				public struct Boolean { }
+				public struct Byte { }
+				public struct Int32 { }
+				public sealed class String { }
+				public abstract class Attribute { }
+				public abstract class Enum : ValueType { }
+			}
+			namespace System.IO
+			{
+				public abstract class Stream { }
+			}
+			""";
+		if (unsafeAccessorVersion is not null)
+		{
+			coreSource = $$"""
+				[assembly: System.Reflection.AssemblyVersion("{{unsafeAccessorVersion}}")]
+
+				""" + coreSource + """
+
+				namespace System.Reflection
+				{
+					public sealed class AssemblyVersionAttribute : Attribute { public AssemblyVersionAttribute(string version) { } }
+				}
+				namespace System.Runtime.CompilerServices
+				{
+					public enum UnsafeAccessorKind { Constructor, Method, StaticMethod, Field, StaticField }
+					public sealed class UnsafeAccessorAttribute : Attribute
+					{
+						public UnsafeAccessorAttribute(UnsafeAccessorKind kind) { }
+						public string Name { get; set; }
+					}
+				}
+				""";
+		}
+
+		var coreLib = CSharpCompilation.Create(
+			"MiniCoreLib",
+			[CSharpSyntaxTree.ParseText(coreSource, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest))],
+			[],
+			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+		var source = """
+			namespace Salar.Bois.CodeGen
+			{
+				public sealed class BoisWriterAttribute : System.Attribute { }
+				public sealed class BoisReaderAttribute : System.Attribute { }
+				public sealed class BoisContractAttribute : System.Attribute { public bool Versioned { get; set; } }
+				public sealed class BoisMemberAttribute : System.Attribute { public BoisMemberAttribute(int index) { } }
+			}
+
+			namespace Sample
+			{
+				// a numbered private setter in a versioned type is reached the same way
+				[Salar.Bois.CodeGen.BoisContract(Versioned = true)]
+				public class VersionedModel
+				{
+					[Salar.Bois.CodeGen.BoisMember(1)]
+					public int V { get; private set; }
+				}
+
+				public class Model
+				{
+					public int A { get; private set; }
+					public int B { get; set; }
+					public OtherModel Other { get; set; }
+				}
+
+				// a member with the same name as Model.A, in the same generated file
+				public class OtherModel
+				{
+					public int A { get; private set; }
+				}
+
+				public class GenericModel<T>
+				{
+					public int G { get; private set; }
+				}
+
+				public static partial class ModelBois
+				{
+					[Salar.Bois.CodeGen.BoisWriter]
+					public static partial void Write(Model model, System.IO.Stream output);
+
+					[Salar.Bois.CodeGen.BoisWriter]
+					public static partial void WriteGeneric(GenericModel<int> model, System.IO.Stream output);
+
+					[Salar.Bois.CodeGen.BoisWriter]
+					public static partial void WriteVersioned(VersionedModel model, byte[] output, int position, int length);
+				}
+			}
+			""";
+
+		var compilation = CSharpCompilation.Create(
+			"MiniCoreLibSample",
+			[CSharpSyntaxTree.ParseText(source, CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Latest))],
+			[coreLib.ToMetadataReference()],
+			new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+
+		GeneratorDriver driver = CSharpGeneratorDriver.Create(new BoisSourceGenerator());
+		driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var generatorDiagnostics);
+		return generatorDiagnostics;
+	}
+
+	/// <summary>
+	/// Both serializers write <paramref name="hex"/>, the runtime serializer's bytes, and each reads its own and the
+	/// other's bytes back.
+	/// </summary>
+	private static void AssertMemberList<T>(T init, string hex, Action<T, Stream> writeCodeGen, Func<Stream, T?> readCodeGen, Action<T> check)
+	{
+		var runtimeBytes = SerializeWithBoisSerializer(init);
+		var generatedBytes = SerializeWithCodeGen(init, writeCodeGen);
+		Assert.Equal(hex, Convert.ToHexString(runtimeBytes));
+		Assert.Equal(hex, Convert.ToHexString(generatedBytes));
+
+		var serializer = new BoisSerializer { Encoding = Encoding.UTF8 };
+		foreach (var bytes in new[] { runtimeBytes, generatedBytes })
+		{
+			check(serializer.Deserialize<T>(new MemoryStream(bytes))!);
+			check(readCodeGen(new MemoryStream(bytes))!);
+		}
+	}
+
+	/// <summary>Both serializers write <paramref name="hex"/>, and each reads its own and the other's bytes back.</summary>
+	private static void AssertNullItems<T>(T init, string hex, Action<T, Stream> writeCodeGen, Func<Stream, T?> readCodeGen)
+	{
+		var runtimeBytes = SerializeWithBoisSerializer(init);
+		var generatedBytes = SerializeWithCodeGen(init, writeCodeGen);
+		Assert.Equal(hex, Convert.ToHexString(runtimeBytes));
+		Assert.Equal(hex, Convert.ToHexString(generatedBytes));
+
+		var serializer = new BoisSerializer { Encoding = Encoding.UTF8 };
+		foreach (var bytes in new[] { runtimeBytes, generatedBytes })
+		{
+			Assert.Equivalent(init, serializer.Deserialize<T>(new MemoryStream(bytes)), strict: true);
+			Assert.Equivalent(init, readCodeGen(new MemoryStream(bytes)), strict: true);
+		}
+	}
+
+	[Fact]
 	public void GeneratedWritersAreBinaryCompatibleWithBoisSerializerForSampleTypes()
 	{
 		AssertBinaryCompatible("CompanyModel", CreateCompanyModel(), CompanyModelBois.WriteCompanyModel);
@@ -547,7 +990,7 @@ public class Test_CodeGenGenerator
 		Assert.Null(RoundTrip(nullablePrimitiveScenario, SourceGeneratorScenariosBois.WritePrimitiveScenario, SourceGeneratorScenariosBois.ReadPrimitiveScenario));
 	}
 
-	private static IReadOnlyList<MetadataReference> GetMetadataReferences()
+	internal static IReadOnlyList<MetadataReference> GetMetadataReferences()
 	{
 		var references = new Dictionary<string, MetadataReference>(StringComparer.OrdinalIgnoreCase);
 		var trustedAssemblies = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))?.Split(Path.PathSeparator) ?? [];
@@ -629,7 +1072,7 @@ public class Test_CodeGenGenerator
 		return SourceGeneratorScenariosBois.ReadString(stream, Encoding.UTF8);
 	}
 
-	private static PrimitiveScenario CreatePrimitiveScenario(string suffix = "value")
+	internal static PrimitiveScenario CreatePrimitiveScenario(string suffix = "value")
 	{
 		return new PrimitiveScenario
 		{
@@ -701,7 +1144,7 @@ public class Test_CodeGenGenerator
 		return company;
 	}
 
-	private static CollectionScenario CreateCollectionScenario()
+	internal static CollectionScenario CreateCollectionScenario()
 	{
 		var collection = new CollectionScenario
 		{
@@ -714,7 +1157,7 @@ public class Test_CodeGenGenerator
 		return collection;
 	}
 
-	private static NestedScenario CreateNestedScenario()
+	internal static NestedScenario CreateNestedScenario()
 	{
 		return new NestedScenario
 		{
@@ -725,7 +1168,7 @@ public class Test_CodeGenGenerator
 		};
 	}
 
-	private static ReusedNestedScenario CreateReusedNestedScenario()
+	internal static ReusedNestedScenario CreateReusedNestedScenario()
 	{
 		return new ReusedNestedScenario
 		{
@@ -735,7 +1178,7 @@ public class Test_CodeGenGenerator
 		};
 	}
 
-	private static SameTypeCastingScenario CreateSameTypeCastingScenario()
+	internal static SameTypeCastingScenario CreateSameTypeCastingScenario()
 	{
 		return new SameTypeCastingScenario
 		{

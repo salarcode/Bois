@@ -9,7 +9,7 @@
 		<DefineConstants>$(DefineConstants);SupportsEmit</DefineConstants>
 		<PackageId>Salar.Bois</PackageId>
 		<Title>Salar.Bois</Title>
-		<Version>4.2</Version>
+		<Version>5.0</Version>
 		<Authors>Salar Khalilzadeh</Authors>
 		<Company>Salar Khalilzadeh</Company>
 		<Product>Salar.Bois</Product>
@@ -26,7 +26,14 @@
 		<PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
 		<PackageLicenseFile>LICENSE.md</PackageLicenseFile>
 		<PackageReleaseNotes>
-			* Non-nullable struct members are now serialized, changing the binary format for types that have them. This is a breaking change.
+			* Versioned contracts: [BoisContract(Versioned = true)] supports adding, removing, renaming, and reordering members with backward and forward compatibility. Assign permanent slots with [BoisMember(n)] and mark removed ones with [BoisReserved].
+			* Each versioned class in a hierarchy has its own slots starting at 1 and its own size-prefixed block, letting base classes grow independently. Base classes with members must also be versioned.
+			* BoisContractInfo.Describe lists a type's slots for snapshot tests, grouped by class for hierarchies.
+			* New setting: BoisSerializer.MaxVersionedObjectLength.
+			* Format is unchanged for unversioned types, except for nullable struct items and dictionary keys (see fixes below).
+			* Fix: null exception when serializing a null class in a list, array, or dictionary value, and in BoisSerializer.ClearCache().
+			* Fix: nullable struct items (such as List of Point?) in lists, arrays, sets, and dictionary values were read back as null. Old data reads the same; older versions cannot read new data when these collections have a value.
+			* Fix: nullable struct dictionary keys were not saved and could not be read back. Keys are now saved; old data with entries can't be read because it has no keys, and older versions cannot read the new data.
 		</PackageReleaseNotes>
 		<PackageTags>Binary Serializer Serialization Serialize Compact BOIS JSON LZ4 Compressed</PackageTags>
 		<GeneratePackageOnBuild>true</GeneratePackageOnBuild>

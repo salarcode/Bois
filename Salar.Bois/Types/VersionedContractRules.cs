@@ -43,7 +43,7 @@ namespace Salar.Bois.Types
 		/// <summary>Has <c>[BoisMember(false)]</c>.</summary>
 		public bool Excluded { get; }
 
-		/// <summary>A field that is not readonly, or a property with a public setter that is not init-only.</summary>
+		/// <summary>A field, readonly or not, or a property with a setter of any accessibility, init-only included.</summary>
 		public bool CanWrite { get; }
 
 		/// <summary>The reflection member or Roslyn symbol, used to locate errors.</summary>
@@ -283,7 +283,7 @@ namespace Salar.Bois.Types
 
 				if (member.Slot < 1)
 				{
-					// members that can't be written (computed properties, readonly fields) are not data
+					// properties with no setter (computed properties) are not data
 					if (!member.CanWrite)
 						continue;
 
@@ -296,7 +296,7 @@ namespace Salar.Bois.Types
 				if (!member.CanWrite)
 				{
 					problems.Add(new VersionedProblem(
-						$"Member '{member.Name}' in slot {member.Slot} can't be written. Use a field that is not readonly, or a property with a public setter.",
+						$"Member '{member.Name}' in slot {member.Slot} can't be written because it has no setter. Add a setter (it can be private or init), or remove [BoisMember].",
 						member.Source));
 					continue;
 				}

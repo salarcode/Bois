@@ -163,6 +163,24 @@ public class Test_VersionedCodeGen
 	private static readonly Gen<VcAllV2> AllV2 = new(
 		Scenarios.WriteAllV2, Scenarios.WriteAllV2, Scenarios.WriteAllV2,
 		Scenarios.ReadAllV2, Scenarios.ReadAllV2, Scenarios.ReadAllV2);
+	private static readonly Gen<VcAccess> Access = new(
+		Scenarios.WriteAccess, Scenarios.WriteAccess, Scenarios.WriteAccess,
+		Scenarios.ReadAccess, Scenarios.ReadAccess, Scenarios.ReadAccess);
+	private static readonly Gen<VcAccessMirror> AccessMirror = new(
+		Scenarios.WriteAccessMirror, Scenarios.WriteAccessMirror, Scenarios.WriteAccessMirror,
+		Scenarios.ReadAccessMirror, Scenarios.ReadAccessMirror, Scenarios.ReadAccessMirror);
+	private static readonly Gen<VcAccessDerived> AccessDerived = new(
+		Scenarios.WriteAccessDerived, Scenarios.WriteAccessDerived, Scenarios.WriteAccessDerived,
+		Scenarios.ReadAccessDerived, Scenarios.ReadAccessDerived, Scenarios.ReadAccessDerived);
+	private static readonly Gen<VcAccessStruct> AccessStruct = new(
+		Scenarios.WriteAccessStruct, Scenarios.WriteAccessStruct, Scenarios.WriteAccessStruct,
+		Scenarios.ReadAccessStruct, Scenarios.ReadAccessStruct, Scenarios.ReadAccessStruct);
+	private static readonly Gen<VcAccessStructMirror> AccessStructMirror = new(
+		Scenarios.WriteAccessStructMirror, Scenarios.WriteAccessStructMirror, Scenarios.WriteAccessStructMirror,
+		Scenarios.ReadAccessStructMirror, Scenarios.ReadAccessStructMirror, Scenarios.ReadAccessStructMirror);
+	private static readonly Gen<VcAccessStructHolder> AccessStructHolder = new(
+		Scenarios.WriteAccessStructHolder, Scenarios.WriteAccessStructHolder, Scenarios.WriteAccessStructHolder,
+		Scenarios.ReadAccessStructHolder, Scenarios.ReadAccessStructHolder, Scenarios.ReadAccessStructHolder);
 
 	/// <summary>Writes with every kind of writer of both serializers.</summary>
 	private static List<(string Name, byte[] Data)> WriteAll<T>(T value, Gen<T> gen)
@@ -734,6 +752,59 @@ public class Test_VersionedCodeGen
 
 	#endregion
 
+	#region Member access
+
+	[Fact]
+	public void NumberedInitPrivateProtectedAndReadonlyMembersAreWritten()
+	{
+		var value = new VcAccess("private", "protected", 42, setExcluded: true) { Id = 7, InitOnly = "init", ExcludedInit = "skip" };
+		var expected = new VcAccess("private", "protected", 42) { Id = 7, InitOnly = "init" };
+		var mirror = new VcAccessMirror { Id = 7, InitOnly = "init", PrivateSet = "private", ProtectedSet = "protected", ReadOnlyField = 42 };
+
+		// the excluded members are not written: the bytes are the mirror's, which has only the numbered members
+		var bytes = Check(value, Access, Access, expected);
+		Assert.Equal(Convert.ToHexString(Check(mirror, AccessMirror)), Convert.ToHexString(bytes));
+		Check(value, Access, AccessMirror, mirror);
+		Check(mirror, AccessMirror, Access, expected);
+
+		Assert.Equal(
+			"VcAccess (versioned)\n1: Id int\n2: InitOnly string\n3: PrivateSet string\n4: ProtectedSet string\n5: ReadOnlyField int",
+			BoisContractInfo.Describe(typeof(VcAccess)));
+	}
+
+	[Fact]
+	public void NumberedInitPrivateProtectedAndReadonlyMembersOfABaseClassAreWritten()
+	{
+		var value = new VcAccessDerived("private", "protected", 42, "own", setExcluded: true) { Id = 7, InitOnly = "init" };
+		var expected = new VcAccessDerived("private", "protected", 42, "own") { Id = 7, InitOnly = "init" };
+		Check(value, AccessDerived, AccessDerived, expected);
+
+		Assert.Equal(
+			"VcAccessDerived (versioned)\n" +
+			"VcAccessBase:\n1: InitOnly string\n2: PrivateSet string\n3: ProtectedSet string\n4: ReadOnlyField int\n" +
+			"VcAccessDerived:\n1: OwnPrivateSet string\n2: Id int",
+			BoisContractInfo.Describe(typeof(VcAccessDerived)));
+	}
+
+	[Fact]
+	public void NumberedInitPrivateAndReadonlyMembersOfAStructAreWritten()
+	{
+		var value = new VcAccessStruct("private", 42) { Id = 7, InitOnly = "init", ExcludedInit = "skip" };
+		var expected = new VcAccessStruct("private", 42) { Id = 7, InitOnly = "init" };
+		var mirror = new VcAccessStructMirror { Id = 7, InitOnly = "init", PrivateSet = "private", ReadOnlyField = 42 };
+
+		var bytes = Check(value, AccessStruct, AccessStruct, expected);
+		Assert.Equal(Convert.ToHexString(Check(mirror, AccessStructMirror)), Convert.ToHexString(bytes));
+		Check(value, AccessStruct, AccessStructMirror, mirror);
+		Check(mirror, AccessStructMirror, AccessStruct, expected);
+
+		// the struct as a member and as list items
+		var holder = new VcAccessStructHolder { Value = value, Items = [value, default] };
+		Check(holder, AccessStructHolder, AccessStructHolder, new VcAccessStructHolder { Value = expected, Items = [expected, default] });
+	}
+
+	#endregion
+
 	#region Nesting
 
 	[Fact]
@@ -1046,10 +1117,15 @@ public class Test_VersionedCodeGen
 
 		// the versioned root gets the writer and reader that support it, the normal one keeps what it always had
 		var source = run.Source;
-		Assert.Equal(1, Occurrences(source, "BoisVersioned.RentWriter(output)"));
-		Assert.Equal(1, Occurrences(source, "BoisVersioned.ReturnWriter(writer);"));
-		Assert.Equal(1, Occurrences(source, "static void Write_Ref_WriteItem(BoisBufferWriter writer"));
-		Assert.Equal(1, Occurrences(source, "new BoisStreamReader(source)"));
+		Assert.Equal(1, Occurrences(source, "BoisVersioned.RentStreamWriter(output)"));
+		Assert.Equal(1, Occurrences(source, "BoisVersioned.ReturnStreamWriter(writer);"));
+		Assert.Equal(1, Occurrences(source, "BoisVersioned.DiscardStreamWriter(writer);"));
+		Assert.Equal(1, Occurrences(source, "static void Write_Ref_WriteItem(BufferWriterBase writer"));
+		Assert.Equal(1, Occurrences(source, "BoisVersioned.CreateStreamReader(source)"));
+
+		// the writer and reader types are internal to Salar.Bois.CodeGen, so the generated code never names them
+		Assert.DoesNotContain("BoisBufferWriter", source);
+		Assert.DoesNotContain("BoisStreamReader", source);
 		Assert.Equal(1, Occurrences(source, "new StreamBufferWriter(output)"));
 		Assert.Equal(1, Occurrences(source, "new StreamBufferReader(source)"));
 		Assert.DoesNotContain("Write_Ref_WritePlain", source);
@@ -1133,6 +1209,41 @@ public class Test_VersionedCodeGen
 		var messages = run.Diagnostics.Where(static x => x.Id == "BOISGEN002").Select(static x => x.GetMessage()).ToArray();
 		Assert.Contains(messages, static x => x.Contains("DataTable"));
 		Assert.Contains(messages, static x => x.Contains("ImmutableArray<int>") && x.Contains("struct collection"));
+	}
+
+	[Fact]
+	public void MethodsOfAnInvalidVersionedTypeReportOnlyTheBrokenRules()
+	{
+		var run = RunGenerator("""
+			[BoisContract(Versioned = true)]
+			public class Broken
+			{
+				[BoisMember(1)]
+				public int Id { get; set; }
+				public string? InitOnly { get; init; }
+			}
+
+			public class Outer { public Broken? Inner { get; set; } }
+			""", """
+			[BoisReader] public static partial Broken? ReadBroken(Stream source);
+			[BoisWriter] public static partial void WriteBroken(Broken? model, byte[] output, int position, int length);
+			[BoisReader] public static partial Outer? ReadOuter(byte[] source);
+			[BoisWriter] public static partial void WriteOuter(Outer? model, Stream output);
+			""");
+
+		// one error for the rule, nothing for the methods that use the type
+		var diagnostic = Assert.Single(run.Diagnostics);
+		Assert.Equal("BOISGEN003", diagnostic.Id);
+		Assert.Equal(DiagnosticSeverity.Error, diagnostic.Severity);
+		Assert.Equal(
+			"Member 'InitOnly' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+			diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+
+		// each method is a stub that throws, and the generated code compiles: the build fails through the BOISGEN003 error
+		Assert.Empty(run.Output.GetDiagnostics().Where(static x => x.Severity == DiagnosticSeverity.Error));
+		Assert.Equal(4, Occurrences(run.Source,
+			"throw new global::System.NotSupportedException(\"Type 'Broken' is not a valid versioned contract. See the BOISGEN003 errors.\");"));
+		Assert.DoesNotContain("BoisVersioned", run.Source);
 	}
 
 	#endregion

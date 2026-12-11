@@ -234,12 +234,64 @@ public class Test_VersionedContracts
 		public class NoMembers
 		{
 		}
+
+		[BoisContract(Versioned = true)]
+		public class VInit
+		{
+			[BoisMember(1)]
+			public int Id { get; set; }
+			public string? InitOnly { get; init; }
+			public string? PrivSet { get; private set; }
+			public string? ProtSet { get; protected set; }
+			public readonly int ReadOnlyField;
+			public int Computed => 1;
+		}
+
+		[BoisContract(Versioned = true)]
+		public class VInitBase
+		{
+			[BoisMember(1)]
+			public int Id { get; set; }
+			public string? InitOnly { get; init; }
+			public string? PrivSet { get; private set; }
+		}
+
+		[BoisContract(Versioned = true)]
+		public class VInitBaseChild : VInitBase
+		{
+			[BoisMember(1)]
+			public int Own { get; set; }
+		}
+
+		[BoisContract(Versioned = true)]
+		public struct VInitStruct
+		{
+			[BoisMember(1)]
+			public int Id { get; set; }
+			public string? InitOnly { get; init; }
+			public readonly int ReadOnlyField;
+		}
+
+		public class UnmarkedInitBase
+		{
+			public readonly int ReadOnlyField;
+			public string? PrivSet { get; private set; }
+			public int Computed => 1;
+		}
+
+		[BoisContract(Versioned = true)]
+		public class UnmarkedInitBaseChild : UnmarkedInitBase
+		{
+			[BoisMember(1)]
+			public int A { get; set; }
+		}
 		""";
 
     private static readonly string[] InvalidTypeNames =
     [
         "Gap", "DuplicateSlots", "DuplicateReservations", "MissingSlots", "UnmarkedBaseChild", "GapBaseChild",
-        "BadReservations", "ReservedNotVersioned", "NotWritable", "NoMembers",
+        "BadReservations", "ReservedNotVersioned", "NotWritable", "NoMembers", "VInit", "VInitBaseChild", "VInitStruct",
+        "UnmarkedInitBaseChild",
     ];
 
     private static readonly Dictionary<string, string[]> ExpectedProblems = new()
@@ -285,11 +337,30 @@ public class Test_VersionedContracts
         ],
         ["NotWritable"] =
         [
-            "Member 'PrivateSet' in slot 1 can't be written. Use a field that is not readonly, or a property with a public setter.",
-            "Member 'ReadOnlyField' in slot 2 can't be written. Use a field that is not readonly, or a property with a public setter.",
-            "Member 'InitOnly' in slot 3 can't be written. Use a field that is not readonly, or a property with a public setter.",
-            "Member 'Getter' in slot 4 can't be written. Use a field that is not readonly, or a property with a public setter.",
-            "Type 'NotWritable' needs at least one member with [BoisMember(slot)].",
+            // private, init-only and readonly members are written; only a property with no setter can't be
+            "Member 'Getter' in slot 4 can't be written because it has no setter. Add a setter (it can be private or init), or remove [BoisMember].",
+        ],
+        ["VInit"] =
+        [
+            "Member 'InitOnly' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+            "Member 'PrivSet' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+            "Member 'ProtSet' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+            "Member 'ReadOnlyField' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+        ],
+        ["VInitBaseChild"] =
+        [
+            "In 'VInitBase': Member 'InitOnly' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+            "In 'VInitBase': Member 'PrivSet' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+        ],
+        ["VInitStruct"] =
+        [
+            "Member 'InitOnly' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+            "Member 'ReadOnlyField' needs a slot: add [BoisMember(slot)] with a slot of 1 or higher, or [BoisMember(false)] to exclude it.",
+        ],
+        ["UnmarkedInitBaseChild"] =
+        [
+            "Base class 'UnmarkedInitBase' is not versioned but has serialized members: ReadOnlyField, PrivSet. " +
+            "Add [BoisContract(Versioned = true)] to it, or exclude the members with [BoisMember(false)].",
         ],
         ["NoMembers"] =
         [
@@ -325,11 +396,12 @@ public class Test_VersionedContracts
     [Fact]
     public void SourceGeneratorReportsTheSameProblems()
     {
-        var methods = string.Concat(InvalidTypeNames.Select(static name => $$"""
+        // a struct root can't be nullable
+        var methods = string.Concat(InvalidTypeNames.Select(static name => (Name: name, Type: name == "VInitStruct" ? name : name + "?")).Select(static x => $$"""
 
-				[BoisReader] public static partial {{name}}? Read{{name}}(Stream source);
-				[BoisWriter] public static partial void Write{{name}}({{name}}? model, Stream output);
-				[BoisWriter] public static partial void WriteAgain{{name}}({{name}}? model, Stream output);
+				[BoisReader] public static partial {{x.Type}} Read{{x.Name}}(Stream source);
+				[BoisWriter] public static partial void Write{{x.Name}}({{x.Type}} model, Stream output);
+				[BoisWriter] public static partial void WriteAgain{{x.Name}}({{x.Type}} model, Stream output);
 			"""));
         var diagnostics = RunGenerator(InvalidTypes, methods);
 
@@ -341,6 +413,9 @@ public class Test_VersionedContracts
         var actual = versionedDiagnostics.Select(static x => x.GetMessage()).OrderBy(static x => x).ToArray();
         var expected = ExpectedProblems.Values.SelectMany(static x => x).OrderBy(static x => x).ToArray();
         Assert.Equal(expected, actual);
+
+        // the methods that use these types report nothing more: the BOISGEN003 errors fail the build
+        Assert.DoesNotContain(diagnostics, static x => x.Id == "BOISGEN002");
     }
 
     [Fact]
@@ -379,6 +454,104 @@ public class Test_VersionedContracts
         Assert.DoesNotContain(diagnostics, static x => x.Severity == DiagnosticSeverity.Error);
     }
 
+    private const string NestedInGenericTypes = """
+		public class Outer<T>
+		{
+			[BoisContract(Versioned = true)]
+			public class VInner
+			{
+				[BoisMember(1)]
+				public T Value { get; set; } = default!;
+				[BoisMember(2)]
+				public List<T>? Items { get; set; }
+			}
+
+			public class Mid
+			{
+				[BoisContract(Versioned = true)]
+				public class VDeep
+				{
+					[BoisMember(1)]
+					public T Value { get; set; } = default!;
+				}
+			}
+
+			[BoisContract(Versioned = true)]
+			public class VGeneric<U>
+			{
+				[BoisMember(1)]
+				public U Own { get; set; } = default!;
+				[BoisMember(2)]
+				public Mid.VDeep? Deep { get; set; }
+			}
+
+			public class MidGeneric<U>
+			{
+				[BoisContract(Versioned = true)]
+				public class VDeepest<V>
+				{
+					[BoisMember(1)]
+					public Dictionary<U, V>? Map { get; set; }
+					[BoisMember(2)]
+					public VInner? Inner { get; set; }
+				}
+			}
+
+			[BoisContract(Versioned = true)]
+			public class VEmpty
+			{
+			}
+		}
+		""";
+
+    [Fact]
+    public void DescribeNamesTypesNestedInGenericTypesLikeTheSourceGenerator()
+    {
+        var expected = new Dictionary<string, string>
+        {
+            ["Outer<string>.VInner"] = "Outer<string>.VInner (versioned)\n1: Value string\n2: Items List<string>",
+            ["Outer<int>.Mid.VDeep"] = "Outer<int>.Mid.VDeep (versioned)\n1: Value int",
+            ["Outer<int>.VGeneric<string>"] = "Outer<int>.VGeneric<string> (versioned)\n1: Own string\n2: Deep Outer<int>.Mid.VDeep",
+            ["Outer<string>.MidGeneric<int>.VDeepest<long>"] =
+                "Outer<string>.MidGeneric<int>.VDeepest<long> (versioned)\n1: Map Dictionary<int, long>\n2: Inner Outer<string>.VInner",
+        };
+
+        // the runtime serializer
+        var assembly = CompileForRuntime(NestedInGenericTypes);
+        Type Closed(string definition, params Type[] arguments) => assembly.GetType("VersionedSample." + definition, throwOnError: true)!.MakeGenericType(arguments);
+        var types = new Dictionary<string, Type>
+        {
+            ["Outer<string>.VInner"] = Closed("Outer`1+VInner", typeof(string)),
+            ["Outer<int>.Mid.VDeep"] = Closed("Outer`1+Mid+VDeep", typeof(int)),
+            ["Outer<int>.VGeneric<string>"] = Closed("Outer`1+VGeneric`1", typeof(int), typeof(string)),
+            ["Outer<string>.MidGeneric<int>.VDeepest<long>"] = Closed("Outer`1+MidGeneric`1+VDeepest`1", typeof(string), typeof(int), typeof(long)),
+        };
+        foreach (var (name, type) in types)
+            Assert.Equal(expected[name], BoisContractInfo.Describe(type));
+
+        // the name in error messages too
+        var empty = Assert.Throws<InvalidTypeException>(() => BoisContractInfo.Describe(Closed("Outer`1+VEmpty", typeof(string))));
+        Assert.Equal(
+            "Type 'Outer<string>.VEmpty' is not a valid versioned contract:" + Environment.NewLine +
+            "- Type 'Outer<string>.VEmpty' needs at least one member with [BoisMember(slot)].",
+            empty.Message);
+
+        // the source generator's slot comments and errors
+        var methods = string.Concat(expected.Keys.Append("Outer<string>.VEmpty").Select(static (name, i) => $$"""
+
+				[BoisWriter] public static partial void Write{{i}}({{name}}? model, byte[] output, int position, int length);
+			"""));
+        var (diagnostics, source) = RunGeneratorWithSource(NestedInGenericTypes, methods);
+        var comments = string.Join("\n", source.Split('\n')
+            .Select(static x => x.Trim())
+            .Where(static x => x.StartsWith("// ", StringComparison.Ordinal))
+            .Select(static x => x.Substring(3)));
+        foreach (var describe in expected.Values)
+            Assert.Contains(describe, comments);
+        var error = Assert.Single(diagnostics, static x => x.Id == "BOISGEN003");
+        Assert.Equal("Type 'Outer<string>.VEmpty' needs at least one member with [BoisMember(slot)].", error.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     private static string Source(string usingNamespace, string types, string methods = "")
         => $$"""
 			using {{usingNamespace}};
@@ -413,6 +586,9 @@ public class Test_VersionedContracts
     }
 
     private static IReadOnlyList<Diagnostic> RunGenerator(string types, string methods)
+        => RunGeneratorWithSource(types, methods).Diagnostics;
+
+    private static (IReadOnlyList<Diagnostic> Diagnostics, string Source) RunGeneratorWithSource(string types, string methods)
     {
         var compilation = CSharpCompilation.Create(
             "VersionedSampleGenerator",
@@ -421,7 +597,7 @@ public class Test_VersionedContracts
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
         GeneratorDriver driver = CSharpGeneratorDriver.Create(new BoisSourceGenerator());
-        driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
-        return diagnostics;
+        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out _, out var diagnostics);
+        return (diagnostics, string.Concat(driver.GetRunResult().GeneratedTrees.Select(static x => x.GetText().ToString())));
     }
 }

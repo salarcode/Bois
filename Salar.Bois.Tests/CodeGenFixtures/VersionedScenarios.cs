@@ -33,34 +33,54 @@ public class VcPlainClass
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcAddress
 {
-	[R.BoisMember(1), G.BoisMember(1)] public string City { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public string Street { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public string City { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string Street { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public struct VcPoint
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int X { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public int Y { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int X { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Y { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcCustomerV1
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Id { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public string Name { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public VcAddress Address { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string Name { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public VcAddress Address { get; set; }
 }
 
 /// <summary>V1 with Email and Tags added, which keep their constructor values when the data doesn't have them.</summary>
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcCustomerV2
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Id { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public string Name { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public VcAddress Address { get; set; }
-	[R.BoisMember(4), G.BoisMember(4)] public string Email { get; set; } = "ctor-email";
-	[R.BoisMember(5), G.BoisMember(5)] public List<string> Tags { get; set; } = ["ctor-tag"];
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string Name { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public VcAddress Address { get; set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public string Email { get; set; } = "ctor-email";
+
+	[R.BoisMember(5), G.BoisMember(5)]
+	public List<string> Tags { get; set; } = ["ctor-tag"];
 }
 
 /// <summary>V2 with Name, Address and Tags removed. Tags was the last slot, so slot 5 is not written.</summary>
@@ -70,8 +90,11 @@ public class VcCustomerV2
 [R.BoisReserved(5, typeof(List<string>)), G.BoisReserved(5, typeof(List<string>))]
 public class VcCustomerV3
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Id { get; set; }
-	[R.BoisMember(4), G.BoisMember(4)] public string Email { get; set; } = "ctor-email";
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public string Email { get; set; } = "ctor-email";
 }
 
 /// <summary>V1 with the address reserved by its type, so it is skipped by the type's own slots when it is in today's format.</summary>
@@ -80,8 +103,11 @@ public class VcCustomerV3
 [R.BoisReserved(3, typeof(VcAddress)), G.BoisReserved(3, typeof(VcAddress))]
 public class VcCustomerV3Typed
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Id { get; set; }
-	[R.BoisMember(4), G.BoisMember(4)] public string Email { get; set; } = "ctor-email";
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public string Email { get; set; } = "ctor-email";
 }
 
 /// <summary>The same members as <see cref="VcCustomerV1"/> in the same order, before it became versioned.</summary>
@@ -118,92 +144,134 @@ public class VcPlainOuterOld
 [R.BoisReserved(4, typeof(R.BoisSkip.Contract)), G.BoisReserved(4, typeof(G.BoisSkip.Contract))]
 public class VcOrder
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Id { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public decimal? Discount { get; set; }
-	[R.BoisMember(5), G.BoisMember(5)] public List<VcAddress> Lines { get; set; }
-	[R.BoisMember(false), G.BoisMember(false)] public string DisplayText { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public decimal? Discount { get; set; }
+
+	[R.BoisMember(5), G.BoisMember(5)]
+	public List<VcAddress> Lines { get; set; }
+
+	[R.BoisMember(false), G.BoisMember(false)]
+	public string DisplayText { get; set; }
 }
 
 // each of these types is used once, so it is read inline, and they all have members of the same names
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcDeep
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcLevel1 Child { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public List<int> Items { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcLevel1 Child { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public List<int> Items { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcLevel1
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcLevel2 Child { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public List<int> Items { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcLevel2 Child { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public List<int> Items { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcLevel2
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Value { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public List<int> Items { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Value { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public List<int> Items { get; set; }
 }
 
 /// <summary>The address is used once, so it is read inline.</summary>
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcNestOnce
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcAddress Home { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcAddress Home { get; set; }
 }
 
 /// <summary>The address is used twice, so it is read by a function.</summary>
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcNestTwice
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcAddress Home { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public VcAddress Work { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcAddress Home { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public VcAddress Work { get; set; }
 }
 
 /// <summary>A versioned class holding normal classes and structs.</summary>
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcHolder
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcPlainClass Plain { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public VcPlainStruct Struct { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public List<VcPlainClass> List { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcPlainClass Plain { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public VcPlainStruct Struct { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public List<VcPlainClass> List { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcItemV1
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Value { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Value { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcItemV2
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Value { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public string Note { get; set; } = "ctor-note";
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Value { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string Note { get; set; } = "ctor-note";
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcBagV1
 {
-	[R.BoisMember(1), G.BoisMember(1)] public List<VcItemV1> Items { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public Dictionary<string, VcItemV1> ByName { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public VcItemV1[] Array { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public List<VcItemV1> Items { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public Dictionary<string, VcItemV1> ByName { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public VcItemV1[] Array { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcBagV2
 {
-	[R.BoisMember(1), G.BoisMember(1)] public List<VcItemV2> Items { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public Dictionary<string, VcItemV2> ByName { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public VcItemV2[] Array { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public List<VcItemV2> Items { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public Dictionary<string, VcItemV2> ByName { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public VcItemV2[] Array { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcShape
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcPoint Center { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public List<VcPoint> Points { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcPoint Center { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public List<VcPoint> Points { get; set; }
 }
 
 /// <summary>A nullable versioned struct between two other slots.</summary>
@@ -236,8 +304,11 @@ public class VcCornerV2
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcNode
 {
-	[R.BoisMember(1), G.BoisMember(1)] public string Text { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public VcNode Next { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public string Text { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public VcNode Next { get; set; }
 }
 
 // types that contain themselves, once or through each other, which would be inlined forever
@@ -261,14 +332,18 @@ public class VcPingB
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcVPingA
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcVPingB B { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcVPingB B { get; set; }
 }
 
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcVPingB
 {
-	[R.BoisMember(1), G.BoisMember(1)] public VcVPingA A { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public int Value { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcVPingA A { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Value { get; set; }
 }
 
 // each versioned class in a hierarchy numbers its own slots from 1, and is written as its own block
@@ -450,43 +525,116 @@ public class VcHideGenericDerived : VcHideGenericBase<string>
 [R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
 public class VcAllV1
 {
-	[R.BoisMember(1), G.BoisMember(1)] public int Int { get; set; }
-	[R.BoisMember(2), G.BoisMember(2)] public long? NullableLong { get; set; }
-	[R.BoisMember(3), G.BoisMember(3)] public string String { get; set; }
-	[R.BoisMember(4), G.BoisMember(4)] public byte[] Bytes { get; set; }
-	[R.BoisMember(5), G.BoisMember(5)] public decimal Decimal { get; set; }
-	[R.BoisMember(6), G.BoisMember(6)] public double? NullableDouble { get; set; }
-	[R.BoisMember(7), G.BoisMember(7)] public float Float { get; set; }
-	[R.BoisMember(8), G.BoisMember(8)] public bool Bool { get; set; }
-	[R.BoisMember(9), G.BoisMember(9)] public char Char { get; set; }
-	[R.BoisMember(10), G.BoisMember(10)] public Guid Guid { get; set; }
-	[R.BoisMember(11), G.BoisMember(11)] public Guid? NullableGuid { get; set; }
-	[R.BoisMember(12), G.BoisMember(12)] public DateTime DateTime { get; set; }
-	[R.BoisMember(13), G.BoisMember(13)] public DateTimeOffset? NullableDateTimeOffset { get; set; }
-	[R.BoisMember(14), G.BoisMember(14)] public TimeSpan TimeSpan { get; set; }
-	[R.BoisMember(15), G.BoisMember(15)] public VcSmallEnum SmallEnum { get; set; }
-	[R.BoisMember(16), G.BoisMember(16)] public VcIntEnum? NullableIntEnum { get; set; }
-	[R.BoisMember(17), G.BoisMember(17)] public List<int> IntList { get; set; }
-	[R.BoisMember(18), G.BoisMember(18)] public List<string> StringList { get; set; }
-	[R.BoisMember(19), G.BoisMember(19)] public int[] IntArray { get; set; }
-	[R.BoisMember(20), G.BoisMember(20)] public Dictionary<string, int> Dictionary { get; set; }
-	[R.BoisMember(21), G.BoisMember(21)] public VcAddress Versioned { get; set; }
-	[R.BoisMember(22), G.BoisMember(22)] public VcPoint VersionedStruct { get; set; }
-	[R.BoisMember(23), G.BoisMember(23)] public VcPlainStruct PlainStruct { get; set; }
-	[R.BoisMember(24), G.BoisMember(24)] public VcPlainClass PlainClass { get; set; }
-	[R.BoisMember(25), G.BoisMember(25)] public List<VcPlainClass> PlainClassList { get; set; }
-	[R.BoisMember(26), G.BoisMember(26)] public Uri Uri { get; set; }
-	[R.BoisMember(27), G.BoisMember(27)] public DateOnly DateOnly { get; set; }
-	[R.BoisMember(28), G.BoisMember(28)] public short Short { get; set; }
-	[R.BoisMember(29), G.BoisMember(29)] public ulong ULong { get; set; }
-	[R.BoisMember(30), G.BoisMember(30)] public sbyte SByte { get; set; }
-	[R.BoisMember(31), G.BoisMember(31)] public byte Byte { get; set; }
-	[R.BoisMember(32), G.BoisMember(32)] public List<bool> BoolList { get; set; }
-	[R.BoisMember(33), G.BoisMember(33)] public NameValueCollection Headers { get; set; }
-	[R.BoisMember(34), G.BoisMember(34)] public List<VcAddress> VersionedList { get; set; }
-	[R.BoisMember(35), G.BoisMember(35)] public Dictionary<string, VcAddress> VersionedDictionary { get; set; }
-	[R.BoisMember(36), G.BoisMember(36)] public VcAddress RemovedClass { get; set; }
-	[R.BoisMember(37), G.BoisMember(37)] public int Tail { get; set; }
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Int { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public long? NullableLong { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public string String { get; set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public byte[] Bytes { get; set; }
+
+	[R.BoisMember(5), G.BoisMember(5)]
+	public decimal Decimal { get; set; }
+
+	[R.BoisMember(6), G.BoisMember(6)]
+	public double? NullableDouble { get; set; }
+
+	[R.BoisMember(7), G.BoisMember(7)]
+	public float Float { get; set; }
+
+	[R.BoisMember(8), G.BoisMember(8)]
+	public bool Bool { get; set; }
+
+	[R.BoisMember(9), G.BoisMember(9)]
+	public char Char { get; set; }
+
+	[R.BoisMember(10), G.BoisMember(10)]
+	public Guid Guid { get; set; }
+
+	[R.BoisMember(11), G.BoisMember(11)]
+	public Guid? NullableGuid { get; set; }
+
+	[R.BoisMember(12), G.BoisMember(12)]
+	public DateTime DateTime { get; set; }
+
+	[R.BoisMember(13), G.BoisMember(13)]
+	public DateTimeOffset? NullableDateTimeOffset { get; set; }
+
+	[R.BoisMember(14), G.BoisMember(14)]
+	public TimeSpan TimeSpan { get; set; }
+
+	[R.BoisMember(15), G.BoisMember(15)]
+	public VcSmallEnum SmallEnum { get; set; }
+
+	[R.BoisMember(16), G.BoisMember(16)]
+	public VcIntEnum? NullableIntEnum { get; set; }
+
+	[R.BoisMember(17), G.BoisMember(17)]
+	public List<int> IntList { get; set; }
+
+	[R.BoisMember(18), G.BoisMember(18)]
+	public List<string> StringList { get; set; }
+
+	[R.BoisMember(19), G.BoisMember(19)]
+	public int[] IntArray { get; set; }
+
+	[R.BoisMember(20), G.BoisMember(20)]
+	public Dictionary<string, int> Dictionary { get; set; }
+
+	[R.BoisMember(21), G.BoisMember(21)]
+	public VcAddress Versioned { get; set; }
+
+	[R.BoisMember(22), G.BoisMember(22)]
+	public VcPoint VersionedStruct { get; set; }
+
+	[R.BoisMember(23), G.BoisMember(23)]
+	public VcPlainStruct PlainStruct { get; set; }
+
+	[R.BoisMember(24), G.BoisMember(24)]
+	public VcPlainClass PlainClass { get; set; }
+
+	[R.BoisMember(25), G.BoisMember(25)]
+	public List<VcPlainClass> PlainClassList { get; set; }
+
+	[R.BoisMember(26), G.BoisMember(26)]
+	public Uri Uri { get; set; }
+
+	[R.BoisMember(27), G.BoisMember(27)]
+	public DateOnly DateOnly { get; set; }
+
+	[R.BoisMember(28), G.BoisMember(28)]
+	public short Short { get; set; }
+
+	[R.BoisMember(29), G.BoisMember(29)]
+	public ulong ULong { get; set; }
+
+	[R.BoisMember(30), G.BoisMember(30)]
+	public sbyte SByte { get; set; }
+
+	[R.BoisMember(31), G.BoisMember(31)]
+	public byte Byte { get; set; }
+
+	[R.BoisMember(32), G.BoisMember(32)]
+	public List<bool> BoolList { get; set; }
+
+	[R.BoisMember(33), G.BoisMember(33)]
+	public NameValueCollection Headers { get; set; }
+
+	[R.BoisMember(34), G.BoisMember(34)]
+	public List<VcAddress> VersionedList { get; set; }
+
+	[R.BoisMember(35), G.BoisMember(35)]
+	public Dictionary<string, VcAddress> VersionedDictionary { get; set; }
+
+	[R.BoisMember(36), G.BoisMember(36)]
+	public VcAddress RemovedClass { get; set; }
+
+	[R.BoisMember(37), G.BoisMember(37)]
+	public int Tail { get; set; }
 }
 
 /// <summary><see cref="VcAllV1"/> with every member but the tail removed, each reserved by its type.</summary>
@@ -529,7 +677,185 @@ public class VcAllV1
 [R.BoisReserved(36, typeof(R.BoisSkip.Contract)), G.BoisReserved(36, typeof(G.BoisSkip.Contract))]
 public class VcAllV2
 {
-	[R.BoisMember(37), G.BoisMember(37)] public int Tail { get; set; }
+	[R.BoisMember(37), G.BoisMember(37)]
+	public int Tail { get; set; }
+}
+
+/// <summary>
+/// Numbered members with init-only, private and protected setters, and a readonly field. They are written like any
+/// other member. The excluded ones are not written.
+/// </summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcAccess
+{
+	public VcAccess()
+	{
+	}
+
+	public VcAccess(string privateSet, string protectedSet, int readOnly, bool setExcluded = false)
+	{
+		PrivateSet = privateSet;
+		ProtectedSet = protectedSet;
+		ReadOnlyField = readOnly;
+		if (setExcluded)
+		{
+			ExcludedPrivateSet = privateSet;
+			ExcludedReadOnly = readOnly;
+		}
+	}
+
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string InitOnly { get; init; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public string PrivateSet { get; private set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public string ProtectedSet { get; protected set; }
+
+	[R.BoisMember(5), G.BoisMember(5)]
+	public readonly int ReadOnlyField;
+
+	[R.BoisMember(false), G.BoisMember(false)]
+	public string ExcludedInit { get; init; }
+
+	[R.BoisMember(false), G.BoisMember(false)]
+	public string ExcludedPrivateSet { get; private set; }
+
+	[R.BoisMember(false), G.BoisMember(false)]
+	public readonly int ExcludedReadOnly;
+
+	public int Computed => Id + 1;
+}
+
+/// <summary><see cref="VcAccess"/> with public setters and no excluded members, so it writes the same bytes.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcAccessMirror
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string InitOnly { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public string PrivateSet { get; set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public string ProtectedSet { get; set; }
+
+	[R.BoisMember(5), G.BoisMember(5)]
+	public int ReadOnlyField;
+}
+
+/// <summary>The same kinds of members in a versioned base class.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcAccessBase
+{
+	public VcAccessBase()
+	{
+	}
+
+	public VcAccessBase(string privateSet, int readOnly, bool setExcluded)
+	{
+		PrivateSet = privateSet;
+		ReadOnlyField = readOnly;
+		if (setExcluded)
+			ExcludedPrivateSet = privateSet;
+	}
+
+	[R.BoisMember(1), G.BoisMember(1)]
+	public string InitOnly { get; init; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string PrivateSet { get; private set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public string ProtectedSet { get; protected set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public readonly int ReadOnlyField;
+
+	[R.BoisMember(false), G.BoisMember(false)]
+	public string ExcludedPrivateSet { get; private set; }
+}
+
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcAccessDerived : VcAccessBase
+{
+	public VcAccessDerived()
+	{
+	}
+
+	public VcAccessDerived(string privateSet, string protectedSet, int readOnly, string ownPrivateSet, bool setExcluded = false)
+		: base(privateSet, readOnly, setExcluded)
+	{
+		ProtectedSet = protectedSet;
+		OwnPrivateSet = ownPrivateSet;
+	}
+
+	[R.BoisMember(1), G.BoisMember(1)]
+	public string OwnPrivateSet { get; private set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public int Id { get; set; }
+}
+
+/// <summary>Numbered init-only, private-set and readonly members in a versioned struct.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public struct VcAccessStruct
+{
+	public VcAccessStruct(string privateSet, int readOnly)
+	{
+		PrivateSet = privateSet;
+		ReadOnlyField = readOnly;
+	}
+
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string InitOnly { get; init; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public string PrivateSet { get; private set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public readonly int ReadOnlyField;
+
+	[R.BoisMember(false), G.BoisMember(false)]
+	public string ExcludedInit { get; init; }
+}
+
+/// <summary><see cref="VcAccessStruct"/> with public setters and no excluded member, so it writes the same bytes.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public struct VcAccessStructMirror
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public int Id { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public string InitOnly { get; set; }
+
+	[R.BoisMember(3), G.BoisMember(3)]
+	public string PrivateSet { get; set; }
+
+	[R.BoisMember(4), G.BoisMember(4)]
+	public int ReadOnlyField;
+}
+
+/// <summary>A versioned class holding <see cref="VcAccessStruct"/>, so the struct is written from a member.</summary>
+[R.BoisContract(Versioned = true), G.BoisContract(Versioned = true)]
+public class VcAccessStructHolder
+{
+	[R.BoisMember(1), G.BoisMember(1)]
+	public VcAccessStruct Value { get; set; }
+
+	[R.BoisMember(2), G.BoisMember(2)]
+	public List<VcAccessStruct> Items { get; set; }
 }
 
 #endregion
@@ -798,4 +1124,46 @@ public static partial class VersionedScenariosBois
 	[G.BoisReader] public static partial VcAllV2 ReadAllV2(Stream source);
 	[G.BoisReader] public static partial VcAllV2 ReadAllV2(byte[] buffer);
 	[G.BoisReader] public static partial VcAllV2 ReadAllV2(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteAccess(VcAccess model, Stream output);
+	[G.BoisWriter] public static partial void WriteAccess(VcAccess model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteAccess(VcAccess model, Span<byte> output);
+	[G.BoisReader] public static partial VcAccess ReadAccess(Stream source);
+	[G.BoisReader] public static partial VcAccess ReadAccess(byte[] buffer);
+	[G.BoisReader] public static partial VcAccess ReadAccess(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteAccessMirror(VcAccessMirror model, Stream output);
+	[G.BoisWriter] public static partial void WriteAccessMirror(VcAccessMirror model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteAccessMirror(VcAccessMirror model, Span<byte> output);
+	[G.BoisReader] public static partial VcAccessMirror ReadAccessMirror(Stream source);
+	[G.BoisReader] public static partial VcAccessMirror ReadAccessMirror(byte[] buffer);
+	[G.BoisReader] public static partial VcAccessMirror ReadAccessMirror(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteAccessDerived(VcAccessDerived model, Stream output);
+	[G.BoisWriter] public static partial void WriteAccessDerived(VcAccessDerived model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteAccessDerived(VcAccessDerived model, Span<byte> output);
+	[G.BoisReader] public static partial VcAccessDerived ReadAccessDerived(Stream source);
+	[G.BoisReader] public static partial VcAccessDerived ReadAccessDerived(byte[] buffer);
+	[G.BoisReader] public static partial VcAccessDerived ReadAccessDerived(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteAccessStruct(VcAccessStruct model, Stream output);
+	[G.BoisWriter] public static partial void WriteAccessStruct(VcAccessStruct model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteAccessStruct(VcAccessStruct model, Span<byte> output);
+	[G.BoisReader] public static partial VcAccessStruct ReadAccessStruct(Stream source);
+	[G.BoisReader] public static partial VcAccessStruct ReadAccessStruct(byte[] buffer);
+	[G.BoisReader] public static partial VcAccessStruct ReadAccessStruct(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteAccessStructMirror(VcAccessStructMirror model, Stream output);
+	[G.BoisWriter] public static partial void WriteAccessStructMirror(VcAccessStructMirror model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteAccessStructMirror(VcAccessStructMirror model, Span<byte> output);
+	[G.BoisReader] public static partial VcAccessStructMirror ReadAccessStructMirror(Stream source);
+	[G.BoisReader] public static partial VcAccessStructMirror ReadAccessStructMirror(byte[] buffer);
+	[G.BoisReader] public static partial VcAccessStructMirror ReadAccessStructMirror(ReadOnlySpan<byte> source);
+
+	[G.BoisWriter] public static partial void WriteAccessStructHolder(VcAccessStructHolder model, Stream output);
+	[G.BoisWriter] public static partial void WriteAccessStructHolder(VcAccessStructHolder model, byte[] output, int position, int length);
+	[G.BoisWriter] public static partial void WriteAccessStructHolder(VcAccessStructHolder model, Span<byte> output);
+	[G.BoisReader] public static partial VcAccessStructHolder ReadAccessStructHolder(Stream source);
+	[G.BoisReader] public static partial VcAccessStructHolder ReadAccessStructHolder(byte[] buffer);
+	[G.BoisReader] public static partial VcAccessStructHolder ReadAccessStructHolder(ReadOnlySpan<byte> source);
 }

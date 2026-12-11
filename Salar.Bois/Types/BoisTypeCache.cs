@@ -1010,6 +1010,9 @@ namespace Salar.Bois.Types
 		/// <summary>
 		/// The members and reservations declared on one class of a versioned type's hierarchy, read with that class's own
 		/// contract. An override belongs to the class that first declares the member, so it is not listed again.
+		/// The members are the ones <see cref="ReadComplexTypeMembers"/> serializes for a type that is not versioned:
+		/// public fields, readonly ones included, and properties with a public accessor and a setter of any accessibility.
+		/// Properties with no setter are listed too, so a slot on one is reported.
 		/// </summary>
 		private static VersionedClass ReadVersionedClass(Type type)
 		{
@@ -1029,16 +1032,19 @@ namespace Salar.Bois.Types
 				foreach (var field in type.GetFields(declared))
 				{
 					ReadMemberOptions(field, out var excluded, out var slot);
+					// a readonly field is set like any other field
 					members.Add(new VersionedMember(field.Name, BoisContractInfo.TypeName(field.FieldType), slot, excluded,
-						canWrite: !field.IsInitOnly, field));
+						canWrite: true, field));
 				}
 			}
 
 			if (readProps)
 			{
+				// a property with at least one public accessor
 				foreach (var property in type.GetProperties(declared))
 				{
-					var getter = property.GetGetMethod();
+					// a set-only property is skipped, as the serializer can't read its value
+					var getter = property.GetGetMethod(true);
 					if (property.GetIndexParameters().Length > 0 || getter == null)
 						continue;
 
@@ -1047,9 +1053,9 @@ namespace Salar.Bois.Types
 						continue;
 
 					ReadMemberOptions(property, out var excluded, out var slot);
-					var setter = property.GetSetMethod();
+					// private, protected, internal and init-only setters are used too
 					members.Add(new VersionedMember(property.Name, BoisContractInfo.TypeName(property.PropertyType), slot, excluded,
-						canWrite: setter != null && !IsInitOnly(setter), property));
+						canWrite: property.GetSetMethod(true) != null, property));
 				}
 			}
 
@@ -1073,16 +1079,6 @@ namespace Salar.Bois.Types
 			var attribute = (BoisMemberAttribute)Attribute.GetCustomAttribute(member, typeof(BoisMemberAttribute), false);
 			excluded = attribute != null && !attribute.Included;
 			slot = attribute?.Index ?? -1;
-		}
-
-		private static bool IsInitOnly(MethodInfo setter)
-		{
-			foreach (var modifier in setter.ReturnParameter.GetRequiredCustomModifiers())
-			{
-				if (modifier.FullName == "System.Runtime.CompilerServices.IsExternalInit")
-					return true;
-			}
-			return false;
 		}
 
 		private static bool IsValidReservedType(Type type)

@@ -711,7 +711,9 @@ public class Test_CodeGenGenerator
 	{
 		// before .NET 8 there is no UnsafeAccessorAttribute: no private setter can be reached
 		var diagnostics = RunGeneratorOnMiniCoreLib(unsafeAccessorVersion: null);
-		Assert.Equal(3, diagnostics.Count(static x => x.Id == "BOISGEN004"));
+		Assert.Equal(4, diagnostics.Count(static x => x.Id == "BOISGEN004"));
+		// a numbered private setter in a versioned type too
+		Assert.Single(diagnostics, static x => x.Id == "BOISGEN004" && x.GetMessage(CultureInfo.InvariantCulture).Contains("'VersionedModel.V'"));
 		// members with the same name in two types are each reported
 		var other = Assert.Single(diagnostics, static x => x.Id == "BOISGEN004" && x.GetMessage(CultureInfo.InvariantCulture).Contains("'OtherModel.A'"));
 		Assert.Equal("A", other.Location.SourceTree!.GetText().ToString(other.Location.SourceSpan));
@@ -790,10 +792,20 @@ public class Test_CodeGenGenerator
 			{
 				public sealed class BoisWriterAttribute : System.Attribute { }
 				public sealed class BoisReaderAttribute : System.Attribute { }
+				public sealed class BoisContractAttribute : System.Attribute { public bool Versioned { get; set; } }
+				public sealed class BoisMemberAttribute : System.Attribute { public BoisMemberAttribute(int index) { } }
 			}
 
 			namespace Sample
 			{
+				// a numbered private setter in a versioned type is reached the same way
+				[Salar.Bois.CodeGen.BoisContract(Versioned = true)]
+				public class VersionedModel
+				{
+					[Salar.Bois.CodeGen.BoisMember(1)]
+					public int V { get; private set; }
+				}
+
 				public class Model
 				{
 					public int A { get; private set; }
@@ -819,6 +831,9 @@ public class Test_CodeGenGenerator
 
 					[Salar.Bois.CodeGen.BoisWriter]
 					public static partial void WriteGeneric(GenericModel<int> model, System.IO.Stream output);
+
+					[Salar.Bois.CodeGen.BoisWriter]
+					public static partial void WriteVersioned(VersionedModel model, byte[] output, int position, int length);
 				}
 			}
 			""";

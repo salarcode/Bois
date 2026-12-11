@@ -1,7 +1,6 @@
 ﻿using Salar.Bois.Types;
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Reflection;
 using System.Text;
 
@@ -93,22 +92,46 @@ public static class BoisContractInfo
 		if (nullableOf != null)
 			return TypeName(nullableOf) + "?";
 
-		var name = type.Name;
-		var tick = name.IndexOf('`');
-		if (tick >= 0)
-			name = name.Substring(0, tick);
+		if (type.IsGenericParameter)
+			return type.Name;
 
-		if (type.IsGenericType)
+		// a nested type also holds the type arguments of the types it is in, outermost first,
+		// e.g. Outer<int>.Inner<string> has the arguments int, string
+		var text = new StringBuilder();
+		AppendNestedName(text, type, type.GetGenericArguments());
+		return text.ToString();
+	}
+
+	/// <summary>
+	/// The type's name after the types it is in. Each type shows only its own type arguments, taken from
+	/// <paramref name="arguments"/>. A containing type from <see cref="Type.DeclaringType"/> is always the open
+	/// definition, so its own arguments only say how many there are.
+	/// </summary>
+	private static void AppendNestedName(StringBuilder text, Type type, Type[] arguments)
+	{
+		var outerCount = 0;
+		if (type.IsNested)
 		{
-			// arguments of the containing types come first, then this type's own
-			var arguments = type.GetGenericArguments();
-			var ownCount = arguments.Length - (type.IsNested ? type.DeclaringType.GetGenericArguments().Length : 0);
-			name += "<" + string.Join(", ", arguments.Skip(arguments.Length - ownCount).Select(TypeName)) + ">";
+			AppendNestedName(text, type.DeclaringType, arguments);
+			text.Append('.');
+			outerCount = type.DeclaringType.GetGenericArguments().Length;
 		}
 
-		if (type.IsNested && !type.IsGenericParameter)
-			name = TypeName(type.DeclaringType) + "." + name;
+		var name = type.Name;
+		var tick = name.IndexOf('`');
+		text.Append(tick >= 0 ? name.Substring(0, tick) : name);
 
-		return name;
+		var count = type.GetGenericArguments().Length;
+		if (count <= outerCount)
+			return;
+
+		text.Append('<');
+		for (var i = outerCount; i < count; i++)
+		{
+			if (i > outerCount)
+				text.Append(", ");
+			text.Append(TypeName(arguments[i]));
+		}
+		text.Append('>');
 	}
 }

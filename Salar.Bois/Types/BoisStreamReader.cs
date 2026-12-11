@@ -25,7 +25,8 @@ namespace Salar.Bois.Types;
 /// It reads only the bytes it is asked for, never ahead, so the stream is left right after the data.
 /// </para>
 /// </summary>
-public sealed class BoisStreamReader : BufferReaderBase
+/// <remarks>Internal in both packages. Generated code gets it from <c>BoisVersioned</c> as a <see cref="BufferReaderBase"/>.</remarks>
+internal sealed class BoisStreamReader : BufferReaderBase
 {
 	private const int SharedBufferSize = 4 * 1024;
 

@@ -453,6 +453,12 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         private readonly Dictionary<string, string> _accessorNames = new(StringComparer.Ordinal);
         private readonly List<string> _accessorLines = [];
 
+        /// <summary>
+        /// Errors of types that break a versioned rule. Each rule is already reported as BOISGEN003, so a method that
+        /// fails only because of one reports nothing more.
+        /// </summary>
+        private readonly HashSet<string> _versionedErrors = new(StringComparer.Ordinal);
+
         /// <summary>Accessors of members of generic types, one class per generic type definition.</summary>
         private readonly Dictionary<string, GenericAccessorClass> _genericAccessorClasses = new(StringComparer.Ordinal);
 
@@ -605,6 +611,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 CountNestedFunctionUses(method.RootType);
             }
 
+            /// <summary>
+            /// The method. When any part of it can't be generated, the part's code may be cut short, so the whole method
+            /// becomes a stub that throws the first error.
+            /// </summary>
             public void Emit(CodeBuilder builder)
             {
                 if (!_owner.ValidateRootType(_method.RootType, out var error))
@@ -614,6 +624,30 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     return;
                 }
 
+                var body = builder.Fork();
+                EmitMethod(body);
+                if (_firstError is null)
+                    builder.Append(body);
+                else
+                    EmitStub(builder, _firstError);
+            }
+
+            /// <summary>The first error of a part that can't be generated, or null.</summary>
+            private string? _firstError;
+
+            /// <summary>
+            /// Reports a part that can't be generated. It throws instead, though <see cref="Emit"/> replaces the method.
+            /// </summary>
+            private void Fail(CodeBuilder builder, string error)
+            {
+                _firstError ??= error;
+                _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
+                builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
+            }
+
+            private void EmitMethod(CodeBuilder builder)
+            {
+                string error;
                 var signature = BuildSignature(_method.Method);
                 builder.Line(signature);
                 builder.Line("{");
@@ -637,10 +671,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                         if (_versionedStreams && IsCallerReader)
                             builder.Line($"BoisVersioned.CheckPosition(reader, {Literal(ContractTypeName(_method.RootType))});");
                         if (!TryEmitRead(_method.RootType, builder, out error, setupEncoding: true))
-                        {
-                            _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
-                            builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
-                        }
+                            Fail(builder, error);
                     }
                 }
                 else
@@ -655,23 +686,20 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                         builder.Line("{");
                         builder.Indent();
                         builder.Line($"{WriteRefMethodName}(writer, value, encoding);");
-                        builder.Line("BoisVersioned.ReturnWriter(writer);");
+                        builder.Line("BoisVersioned.ReturnStreamWriter(writer);");
                         builder.Unindent();
                         builder.Line("}");
                         builder.Line("catch");
                         builder.Line("{");
                         builder.Indent();
-                        builder.Line("BoisVersioned.DiscardWriter(writer);");
+                        builder.Line("BoisVersioned.DiscardStreamWriter(writer);");
                         builder.Line("throw;");
                         builder.Unindent();
                         builder.Line("}");
                         EmitWriteRefLocalFunction(builder);
                     }
                     else if (!TryEmitWrite(_method.RootType, builder, out error, suppressNullCheck: !_owner.IsNullable(_method.RootType)))
-                    {
-                        _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
-                        builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
-                    }
+                        Fail(builder, error);
                 }
 
                 while (_pending.Count > 0)
@@ -827,10 +855,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private void EmitFunctionEnd(CodeBuilder builder, bool ok, string error)
             {
                 if (!ok)
-                {
-                    _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
-                    builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
-                }
+                    Fail(builder, error);
 
                 builder.Unindent();
                 builder.Line("}");
@@ -869,10 +894,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Indent();
 
                 if (!TryEmitWrite(function.Type, builder, out var error))
-                {
-                    _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
-                    builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
-                }
+                    Fail(builder, error);
 
                 builder.Unindent();
                 builder.Line("}");
@@ -952,9 +974,10 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Line("}");
                 builder.Line();
 
-                // versioned types need a reader that knows its position and skips without allocating
+                // versioned types need a reader that knows its position and skips without allocating. Its type is
+                // internal to Salar.Bois.CodeGen, so it is held as its public base class
                 builder.Line(_versionedStreams
-                    ? $"var reader = new BoisStreamReader({sourceName});"
+                    ? $"var reader = BoisVersioned.CreateStreamReader({sourceName});"
                     : $"var reader = new StreamBufferReader({sourceName});");
                 builder.Line($"return {ReadRefMethodName}(ref reader, encoding);");
             }
@@ -975,10 +998,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 builder.Indent();
 
                 if (!TryEmitRead(_method.RootType, builder, out var error, emitEncodingSetup: false))
-                {
-                    _owner.Report(_method.Method.Locations.FirstOrDefault(), error);
-                    builder.Line($"throw new global::System.NotSupportedException({Literal(error)});");
-                }
+                    Fail(builder, error);
 
                 builder.Unindent();
                 builder.Line("}");
@@ -997,15 +1017,15 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private const string AggressiveInliningAttribute = "[MethodImpl(MethodImplOptions.AggressiveInlining)]";
 
             /// <summary>
-            /// The root write for a stream with versioned types. Its writer is a <c>BoisBufferWriter</c>, so C# picks the
-            /// direct <c>BoisVersioned.Begin</c> and <c>End</c> overloads here, without type checks.
+            /// The root write for a stream with versioned types. Its writer comes from <c>BoisVersioned.RentStreamWriter</c>.
+            /// The writer's type is internal to Salar.Bois.CodeGen, so it is held as its public base class.
             /// </summary>
             private void EmitWriteRefLocalFunction(CodeBuilder builder)
             {
                 builder.Line();
                 var valueType = TypeName(_method.RootType);
                 builder.Line(AggressiveInliningAttribute);
-                builder.Line($"static void {WriteRefMethodName}(BoisBufferWriter writer, {valueType} value, global::System.Text.Encoding encoding)");
+                builder.Line($"static void {WriteRefMethodName}(BufferWriterBase writer, {valueType} value, global::System.Text.Encoding encoding)");
                 builder.Line("{");
                 builder.Indent();
 
@@ -1031,7 +1051,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 {
                     case WriterOutputKind.Stream:
                         builder.Line(_versionedStreams
-                            ? $"var writer = BoisVersioned.RentWriter({outputName});"
+                            ? $"var writer = BoisVersioned.RentStreamWriter({outputName});"
                             : $"var writer = new StreamBufferWriter({outputName});");
                         break;
                     case WriterOutputKind.BufferWriter:
@@ -1407,12 +1427,14 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (member.Access.WriteIsRef)
                     return EmitReadValueInto(member, AccessorCall(member, setter, instanceExpression), builder, out error);
 
-                // a setter is called with the value, read into a local first
+                // a setter is called with the value, read into a local first. A class value can be null whatever the
+                // member's nullable annotation, so the local allows null and the call says the value is fine
                 var local = $"set{_id++}";
-                builder.Line($"{TypeName(member.Type)} {local} = default!;");
+                var nullable = member.Type.IsReferenceType && member.Type.NullableAnnotation != NullableAnnotation.Annotated;
+                builder.Line($"{TypeName(member.Type)}{(nullable ? "?" : string.Empty)} {local} = default!;");
                 if (!EmitReadValueInto(member, local, builder, out error))
                     return false;
-                builder.Line(AccessorCall(member, setter, instanceExpression, local) + ";");
+                builder.Line(AccessorCall(member, setter, instanceExpression, nullable ? local + "!" : local) + ";");
                 return true;
             }
 
@@ -1613,8 +1635,18 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     return false;
 
                 EmitSlotComment(level, builder);
-                if (!_owner.IsExplicitStruct(type) && !suppressNullCheck)
-                    EmitWriteNullAndReturn(builder, expression);
+                if (!_owner.IsExplicitStruct(type))
+                {
+                    if (!suppressNullCheck)
+                        EmitWriteNullAndReturn(builder, expression);
+                }
+                else if (level.FlatSlots.Any(static x => x.Member?.Access.Read is not null))
+                {
+                    // a struct's accessors take it by ref, so it must be a variable
+                    var copy = $"copy{_id++}";
+                    builder.Line($"var {copy} = {expression};");
+                    expression = copy;
+                }
 
                 return EmitWriteVersionedLevel(level, type, builder, out error, expression);
             }
@@ -2577,8 +2609,15 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             private string TypeName(ITypeSymbol type) => type.ToDisplayString(QualifiedTypeFormat);
         }
 
+        /// <summary>
+        /// Reports a method that can't be generated. The method body throws instead. An error from a broken versioned
+        /// rule is not reported again: its BOISGEN003 errors already fail the build.
+        /// </summary>
         public void Report(Location? location, string message)
-            => _report(Diagnostic.Create(UnsupportedType, location, message));
+        {
+            if (!_versionedErrors.Contains(message))
+                _report(Diagnostic.Create(UnsupportedType, location, message));
+        }
 
         public string TypeKey(ITypeSymbol type) => type.ToDisplayString(QualifiedTypeFormat);
 
@@ -2665,6 +2704,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 error = VersionedContractRules.ReservedOnNonVersionedType(ContractTypeName(type));
                 ReportVersionedProblems(type, [new VersionedProblem(error, null)], type.Locations.FirstOrDefault());
+                _versionedErrors.Add(error);
                 members = ImmutableArray<MemberModel>.Empty;
                 return false;
             }
@@ -3015,6 +3055,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 ReportVersionedProblems(type, problems, contract.ApplicationSyntaxReference?.GetSyntax().GetLocation() ?? type.Locations.FirstOrDefault());
                 error = $"Type '{typeName}' is not a valid versioned contract. See the BOISGEN003 errors.";
+                _versionedErrors.Add(error);
                 level = null!;
                 return false;
             }
@@ -3024,7 +3065,7 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             return true;
         }
 
-        private static LevelModel ToLevelModel(VersionedLevel level)
+        private LevelModel ToLevelModel(VersionedLevel level)
         {
             var baseLevel = level.Base is null ? null : ToLevelModel(level.Base);
 
@@ -3034,7 +3075,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                 if (slot.Member?.Source is ISymbol symbol)
                 {
                     var memberType = symbol is IFieldSymbol f ? f.Type : ((IPropertySymbol)symbol).Type;
-                    slots.Add(new SlotModel(slot.Slot, new MemberModel(symbol, memberType, slot.Slot), null));
+                    // non-public and init-only setters and readonly fields are reached the same way as in other types
+                    var member = new MemberModel(symbol, memberType, slot.Slot) { Access = GetAccessors(symbol) };
+                    slots.Add(new SlotModel(slot.Slot, member, null));
                 }
                 else
                 {
@@ -3051,6 +3094,9 @@ public sealed class BoisSourceGenerator : ISourceGenerator
         /// <summary>
         /// The members and reservations declared on one class of a versioned type's hierarchy, read with that class's own
         /// contract. An override belongs to the class that first declares the member, so it is not listed again.
+        /// The members are the ones <see cref="ListRuntimeMembers"/> lists for a type that is not versioned: public
+        /// fields, readonly ones included, and properties with a public accessor and a setter of any accessibility.
+        /// Properties with no setter are listed too, so a slot on one is reported.
         /// </summary>
         private VersionedClass ReadVersionedClass(INamedTypeSymbol type)
         {
@@ -3063,7 +3109,8 @@ public sealed class BoisSourceGenerator : ISourceGenerator
                     if (field.IsStatic || field.IsConst || field.DeclaredAccessibility != Accessibility.Public || field.IsImplicitlyDeclared)
                         continue;
                     var (included, slot) = ReadMemberOptions(field);
-                    members.Add(new VersionedMember(field.Name, ContractTypeName(field.Type), slot, !included, canWrite: !field.IsReadOnly, field));
+                    // a readonly field is set like any other field
+                    members.Add(new VersionedMember(field.Name, ContractTypeName(field.Type), slot, !included, canWrite: true, field));
                 }
             }
 
@@ -3071,16 +3118,22 @@ public sealed class BoisSourceGenerator : ISourceGenerator
             {
                 if (options.ReadProps && symbol is IPropertySymbol property)
                 {
+                    // a set-only property is skipped, as the runtime serializer can't read its value
                     if (property.IsStatic ||
                         property.IsIndexer ||
                         property.IsOverride ||
-                        property.DeclaredAccessibility != Accessibility.Public ||
-                        property.GetMethod is null ||
-                        property.GetMethod.DeclaredAccessibility != Accessibility.Public)
+                        property.ExplicitInterfaceImplementations.Length > 0 ||
+                        property.GetMethod is null)
+                        continue;
+
+                    // a property with at least one public accessor, as the runtime serializer lists them
+                    if (property.GetMethod.DeclaredAccessibility != Accessibility.Public &&
+                        property.SetMethod?.DeclaredAccessibility != Accessibility.Public)
                         continue;
 
                     var (included, slot) = ReadMemberOptions(property);
-                    var canWrite = property.SetMethod is { DeclaredAccessibility: Accessibility.Public, IsInitOnly: false };
+                    // private, protected, internal and init-only setters are used too
+                    var canWrite = property.SetMethod is not null;
                     members.Add(new VersionedMember(property.Name, ContractTypeName(property.Type), slot, !included, canWrite, property));
                 }
             }
@@ -3703,6 +3756,17 @@ public sealed class BoisSourceGenerator : ISourceGenerator
     {
         private readonly StringBuilder _builder = new();
         private int _indent;
+
+        public CodeBuilder()
+        {
+        }
+
+        private CodeBuilder(int indent) => _indent = indent;
+
+        /// <summary>An empty builder at the same indent. Its text is added with <see cref="Append"/>, or dropped.</summary>
+        public CodeBuilder Fork() => new(_indent);
+
+        public void Append(CodeBuilder other) => _builder.Append(other._builder);
 
         public void Line(string text = "")
         {

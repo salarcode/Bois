@@ -19,8 +19,8 @@ namespace Salar.Bois.CodeGen;
 /// Called by generated code to write and read versioned types (<c>[BoisContract(Versioned = true)]</c>).
 /// </summary>
 /// <remarks>
-/// The direct overloads for <see cref="BoisBufferWriter"/> and <see cref="BinaryBufferWriter"/> are picked by C# when
-/// the writer's type is known where the generated code is compiled, so they skip the generic code's type checks.
+/// The direct overloads for <see cref="BinaryBufferWriter"/> are picked by C# when the writer's type is known where the
+/// generated code is compiled, so they skip the generic code's type checks.
 /// </remarks>
 [EditorBrowsable(EditorBrowsableState.Never)]
 public static class BoisVersioned
@@ -57,36 +57,46 @@ public static class BoisVersioned
 	}
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public static int Begin(ref BoisBufferWriter writer) => VersionedWriter.Begin(writer);
-
-	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public static void End(ref BoisBufferWriter writer, int start) => VersionedWriter.End(writer, start);
-
-	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public static int Begin(ref BinaryBufferWriter writer) => VersionedWriter.Begin(writer);
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public static void End(ref BinaryBufferWriter writer, int start) => VersionedWriter.End(writer, start);
 
 	/// <summary>
-	/// The writer for a stream output when the data has versioned types. It holds the bytes until each object's size is
-	/// filled in. Give it back with <see cref="ReturnWriter"/>, which also writes the rest to the stream.
+	/// For generated code: the writer for a stream output when the data has versioned types. It holds the bytes until
+	/// each object's size is filled in. Give it back with <see cref="ReturnStreamWriter"/>, which also writes the rest
+	/// to the stream, or with <see cref="DiscardStreamWriter"/> when the write failed.
 	/// </summary>
+	/// <remarks>The writer's own type is internal, so generated code in other assemblies holds it as its base class.</remarks>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public static BoisBufferWriter RentWriter(Stream output) => BoisBufferWriter.Rent(output);
-
-	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public static void ReturnWriter(BoisBufferWriter writer) => writer.Return();
+	public static BufferWriterBase RentStreamWriter(Stream output) => BoisBufferWriter.Rent(output);
 
 	/// <summary>
-	/// Gives the writer back without writing the rest to the stream, for when the write failed.
+	/// For generated code: writes the rest to the stream, then keeps the writer from <see cref="RentStreamWriter"/>
+	/// for the next call on this thread.
 	/// </summary>
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
-	public static void DiscardWriter(BoisBufferWriter writer) => writer.Discard();
+	public static void ReturnStreamWriter(BufferWriterBase writer) => ((BoisBufferWriter)writer).Return();
+
+	/// <summary>
+	/// For generated code: gives the writer from <see cref="RentStreamWriter"/> back without writing the rest to the
+	/// stream, for when the write failed.
+	/// </summary>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public static void DiscardStreamWriter(BufferWriterBase writer) => ((BoisBufferWriter)writer).Discard();
 
 	#endregion
 
 	#region Reading
+
+	/// <summary>
+	/// For generated code: the reader for a stream input when the data has versioned types. It counts the bytes it
+	/// reads, so its position works on streams that can't seek, and it never reads ahead, so the stream is left right
+	/// after the data.
+	/// </summary>
+	/// <remarks>The reader's own type is internal, so generated code in other assemblies holds it as its base class.</remarks>
+	[MethodImpl(MethodImplOptions.AggressiveInlining)]
+	public static BufferReaderBase CreateStreamReader(Stream source) => new BoisStreamReader(source);
 
 	[MethodImpl(MethodImplOptions.AggressiveInlining)]
 	public static int ReadPrefix<TReader>(ref TReader reader, int slotCount, bool allowNull, string typeName, out int value)

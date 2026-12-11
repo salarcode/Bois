@@ -396,11 +396,11 @@ For a class with base classes, mark each class that has members as versioned. Da
 ### Rules
 A class that breaks a rule throws `InvalidTypeException` in `BoisSerializer`, and gives a compile error with the source generator.
 
-* Every member has a number of 1 or more, or `[BoisMember(false)]`.
+* Give every saved member a number of 1 or more, or leave it out with `[BoisMember(false)]`. Saved members are public fields, `readonly` ones too, and properties with a setter, even a private or `init` one.
+* Properties without a setter are not saved, so don't number them.
 * In each class, the numbers go from 1 up with no gaps. A removed member's number is kept with `[BoisReserved]`.
 * No number is used twice in the same class.
 * A base class with members is versioned too.
-* Members can be read and written: no get-only properties or `readonly` fields.
 
 ### Snapshot test
 `BoisContractInfo.Describe` lists a class's numbers. Test its output, so a changed or reused number shows up in code review:
@@ -434,7 +434,8 @@ To recover old data in these cases, keep a copy of the old class (for example `O
 
 Other limits:
 
-* **Writers and readers.** Versioned classes can't be written with `StreamBufferWriter` or read with `StreamBufferReader`. Both throw `NotSupportedException`. A `byte[]`, a span, any `Stream`, `BinaryBufferWriter`, `BinarySpanBufferWriter` and `BoisBufferWriter` work.
+* **Writers and readers.** Use a `byte[]`, a span, a `Stream`, `BinaryBufferWriter`, `BinarySpanBufferWriter` or `BoisBufferWriter`. Writers and readers that can't tell their position, such as `StreamBufferWriter` and `StreamBufferReader`, throw `NotSupportedException`.
+* **Source generator and non-public members.** Private setters, `init` setters and `readonly` fields need .NET 8 or later, or .NET 9 for generic classes. On older targets the generator shows an error for them.
 * **Size.** Versioned data is a few bytes bigger: up to 5 more bytes for each object over 63 bytes, and at least 1 more byte for each versioned base class.
 * **Speed.** Writing is slower when large objects are nested deeply. For example, a linked list of 1,000 large objects writes about 20 times slower than the same list not versioned. Reading isn't affected.
 

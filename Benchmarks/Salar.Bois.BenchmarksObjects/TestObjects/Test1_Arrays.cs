@@ -39,6 +39,8 @@ public partial class Test1_Arrays_Big : Test1_Arrays_Small
 [MemoryPack.MemoryPackable]
 #endif
 [ProtoContract]
+// protobuf-net writes the members of a base class only when the derived class is listed here
+[ProtoInclude(10, typeof(Test1_Arrays_Big))]
 [MessagePackObject(keyAsPropertyName: true)]
 [Serializable]
 public partial class Test1_Arrays_Small : IBenchmarkTestObject

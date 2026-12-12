@@ -454,101 +454,36 @@ If you are interested to know how Salar.Bois has gain this amazing compact forma
 
 ## Benchmarks
 
-The benchmarks sourcecode is available. Every elapsed time is calculated for 5000 iteration (v3.0).
+Results for version 5.0. Each time is for 10,000 serializations or 10,000 deserializations of the same object, measured with BenchmarkDotNet on .NET 10 and an AMD Ryzen 9 5900X. The benchmark source code is in the `Benchmarks` folder.
 
-Please note that in these tests no configuration required for Bois versus attributes required for Avro, Zero, MsPack and ProtoZBuff. Also Zero required the properties to be virtual.
+Bois and GroBuf need no setup. MessagePack, protobuf-net and MemoryPack need attributes on the classes.
 
--Serialization against: ArrayTypes with small data
+### Small arrays
+A class with five short arrays: strings, ints, floats, doubles and decimals.
 
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**58**	|	6 ms	|	5 ms	|	Binary 
-Salar.Bois.LZ4	|	**59**	|	25 ms	|	6 ms	|	Binary 
-Microsoft.Avro	|	87	|	9 ms	|	10 ms	|	Binary 
-MessagePack	|	127	|	4 ms	|	4 ms	|	Binary 
-MessagePackLZ4	|	125	|	18 ms	|	5 ms	|	Binary 
-protobuf-net	|	92	|	7 ms	|	12 ms	|	Binary 
-BinaryFormatter	|	458	|	59 ms	|	48 ms	|	Binary 
-ZeroFormatter	|	153	|	3 ms	|	1 ms	|	Binary 
+Serializer | Payload Size (bytes) | Serialization | Deserialization | Note
+------------ | ------------ | ------------ | ------------ | ------------
+Salar.Bois (stream) | **83** | 3.4 ms | 2.8 ms |
+Salar.Bois (buffer writer) | **83** | 2.0 ms | 2.3 ms |
+Salar.Bois source generator (stream) | **83** | 2.0 ms | 1.7 ms |
+Salar.Bois.LZ4 | **80** | 11.6 ms | 2.9 ms |
+MessagePack | 160 | 2.0 ms | 2.6 ms |
+MessagePack LZ4 | 163 | 6.4 ms | 4.1 ms |
+protobuf-net | 112 | 3.9 ms | 8.4 ms |
+MemoryPack | 156 | 0.9 ms | 1.1 ms |
+GroBuf | 221 | 1.2 ms | 1.6 ms |
 
+### Big arrays
+The same class with bigger arrays: 255 ints, 255 floats, 13 doubles, 7 decimals and 3 longer strings.
 
--Serialization against: ArrayTypes with big data
-
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**1400**	|	70 ms	|	73 ms	|	Binary 
-Salar.Bois.LZ4	|	**1342**	|	117 ms	|	75 ms	|	Binary 
-Microsoft.Avro	|	1709	|	89 ms	|	119 ms	|	Binary 
-MessagePack	|	1951	|	19 ms	|	28 ms	|	Binary 
-MessagePackLZ4	|	1593	|	57 ms	|	41 ms	|	Binary 
-protobuf-net	|	2161	|	58 ms	|	79 ms	|	Binary 
-BinaryFormatter	|	2641	|	52 ms	|	50 ms	|	Binary 
-ZeroFormatter	|	2336	|	11 ms	|	1 ms	|	Binary 
-
-
--Serialization against: PrimitiveTypes with small data
-
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**74**	|	3 ms	|	4 ms	|	Binary 
-Salar.Bois.LZ4	|	**75**	|	19 ms	|	5 ms	|	Binary 
-Microsoft.Avro	|	77	|	4 ms	|	3 ms	|	Binary 
-MessagePack	|	161	|	7 ms	|	3 ms	|	Binary 
-MessagePackLZ4	|	173	|	22 ms	|	3 ms	|	Binary 
-protobuf-net	|	91	|	6 ms	|	7 ms	|	Binary 
-BinaryFormatter	|	671	|	72 ms	|	79 ms	|	Binary 
-ZeroFormatter	|	134	|	7 ms	|	0 ms	|	Binary 
-
-
--Serialization against: ComplexCollections with small data
-
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**82**	|	14 ms	|	23 ms	|	Binary 
-Salar.Bois.LZ4	|	**81**	|	30 ms	|	24 ms	|	Binary 
-Microsoft.Avro |	- |	- |	- |	Binary 	| Error
-MessagePack	|	171	|	27 ms	|	19 ms	|	Binary 
-MessagePackLZ4	|	153	|	42 ms	|	21 ms	|	Binary 
-protobuf-net	|	150	|	17 ms	|	34 ms	|	Binary 
-BinaryFormatter	|	10852	|	636 ms	|	612 ms	|	Binary 
-ZeroFormatter |	- |	- |	- |	Binary |    Not supported
-
-
--Serialization against: ComplexCollections with big data
-
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**10414**	|	356 ms	|	411 ms	|	Binary 
-Salar.Bois.LZ4	|	**7628**	|	837 ms	|	483 ms	|	Binary 
-Microsoft.Avro |	- |	- |	- |	Binary 	 |   Error
-MessagePack	|	11013	|	796 ms	|	301 ms	|	Binary 
-MessagePackLZ4	|	7636	|	28 ms	|	390 ms	|	Binary 
-protobuf-net	|	14865	|	7 ms	|	265 ms	|	Binary 
-BinaryFormatter	|	34751	|	961 ms	|	488 ms	|	Binary 
-ZeroFormatter |	- |	- |	- |	Binary |    Not supported
-
--Serialization against: ComplexContainer Collections
-
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**120**	|	9 ms	|	11 ms	|	Binary 
-Salar.Bois.LZ4	|	**114**	|	27 ms	|	12 ms	|	Binary 
-Microsoft.Avro | - |	- |	- |	Binary | Not supported
-MessagePack |	- |	- |	- |	Binary |    Not supported
-protobuf-net	|	171	|	14 ms	|	24 ms	|	Binary 
-BinaryFormatter	|	7396	|	379 ms	|	475 ms	|	Binary 
-ZeroFormatter | - |	- |	- |	Binary |    Not supported
-
-
--Serialization against: SpecializedCollections
-
-Serializer | 	Payload Size (bytes)  | Serialization | Deserialization | Format | Note
------------- | ------------ | ------------ | ------------ | ------------ | ------------
-Salar.Bois	|	**28**	|	9 ms	|	17 ms	|	Binary 
-Salar.Bois.LZ4	|	**29**	|	22 ms	|	17 ms	|	Binary 
-Microsoft.Avro | - | - | - | Binary | Invalid Result
-MessagePack | - | - | - | Binary | Not supported
-MessagePackLZ4 | - | - | - | Binary | Not supported
-protobuf-net| - | - | - |	Binary | Not supported
-BinaryFormatter	|	2515	|	763 ms	|	285 ms	|	Binary 
-ZeroFormatter | - | - | - |	Binary | Not supported
+Serializer | Payload Size (bytes) | Serialization | Deserialization | Note
+------------ | ------------ | ------------ | ------------ | ------------
+Salar.Bois (stream) | **1508** | 35.4 ms | 28.2 ms |
+Salar.Bois (buffer writer) | **1508** | 31.0 ms | 25.2 ms |
+Salar.Bois source generator (stream) | **1508** | 37.3 ms | 21.0 ms |
+Salar.Bois.LZ4 | **1384** | 60.1 ms | 21.4 ms |
+MessagePack | 2053 | 7.3 ms | 13.6 ms |
+MessagePack LZ4 | 1668 | 38.0 ms | 41.9 ms |
+protobuf-net | 2237 | 43.2 ms | 86.6 ms |
+MemoryPack | 2421 | 2.2 ms | 4.6 ms |
+GroBuf | 2596 | 3.0 ms | 6.4 ms |

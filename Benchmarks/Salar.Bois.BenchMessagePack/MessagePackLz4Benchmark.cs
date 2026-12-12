@@ -19,7 +19,7 @@ public class MessagePackLz4Benchmark<T> : BenchmarkBase<T>
 		{
 			Reset();
 
-			var lz4Options = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray);
+			var lz4Options = MessagePackSerializerOptions.Default.WithLz4BlockArray();
 			MessagePackSerializer.Serialize(TestStream, TestObject, lz4Options);
 		}
 	}
@@ -31,7 +31,7 @@ public class MessagePackLz4Benchmark<T> : BenchmarkBase<T>
 		for (int i = 0; i < IterationCount; i++)
 		{
 			Reset();
-			var lz4Options = MessagePackSerializerOptions.Standard.WithCompression(MessagePackCompression.Lz4BlockArray);
+			var lz4Options = MessagePackSerializerOptions.Default.WithLz4BlockArray();
 			MessagePackSerializer.Deserialize<T>(TestStream, lz4Options);
 		}
 	}
